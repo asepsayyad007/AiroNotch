@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>AiroSharePlay.DynamicIsland</AssemblyName>
+    <RootNamespace>AiroSharePlay.DynamicIsland</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>CA1416</NoWarn>
+    <Product>AiroNotch</Product>
+    <Description>Floating Dynamic Notch overlay and live AirDrop/Quick Share/AirPlay/Clipboard hub for AiroNotch</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AiroSharePlay.Core\AiroSharePlay.Core.csproj" />
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Resource Include="..\AiroSharePlay.App\Assets\aironotch.png" Link="Assets\aironotch.png" />
+    <Resource Include="..\AiroSharePlay.App\Assets\developer-profile.png" Link="Assets\developer-profile.png" />
+    <Resource Include="..\AiroSharePlay.App\Assets\airosync-icon.png" Link="Assets\airosync-icon.png" />
+    <Resource Include="..\AiroSharePlay.App\Assets\airospeedmonitor-icon.png" Link="Assets\airospeedmonitor-icon.png" />
+  </ItemGroup>
+</Project>

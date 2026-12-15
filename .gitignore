@@ -1,0 +1,24 @@
+# Build outputs
+bin/
+obj/
+dist/
+out/
+release/
+src/engines/rust/target/
+*.user
+*.suo
+*.pdb
+*.nupkg
+
+# Python caches & runtime artifacts
+__pycache__/
+*.py[co]
+*$py.class
+!runtime/**/*.pyd
+
+# IDE / OS
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>AiroSharePlay</AssemblyName>
+    <RootNamespace>AiroSharePlay.App</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>CA1416</NoWarn>
+    <ApplicationIcon>Assets\aironotch.ico</ApplicationIcon>
+    <Product>AiroNotch</Product>
+    <Company>AiroNotch</Company>
+    <Description>Dynamic Notch AirDrop, Quick Share, AirPlay, Chromecast &amp; Wi-Fi Clipboard for Windows</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AiroSharePlay.Core\AiroSharePlay.Core.csproj" />
+    <ProjectReference Include="..\AiroSharePlay.DynamicIsland\AiroSharePlay.DynamicIsland.csproj" />
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Resource Include="Assets\aironotch.ico" />
+    <Resource Include="Assets\aironotch.png" />
+    <Resource Include="Assets\aironotch.svg" />
+    <Resource Include="Assets\airoshareplay.ico" />
+    <Resource Include="Assets\airoshareplay.png" />
+    <Resource Include="Assets\airoshareplay.svg" />
+    <Resource Include="Assets\developer-profile.png" />
+    <Resource Include="Assets\airosync-icon.png" />
+    <Resource Include="Assets\airospeedmonitor-icon.png" />
+  </ItemGroup>
+</Project>

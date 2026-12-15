@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</Version>
+    <Product>AiroSharePlay</Product>
+    <Authors>asepsayyad007</Authors>
+    <Company>asepsayyad007</Company>
+    <Copyright>Copyright (C) 2026 asepsayyad007 (GPL-3.0)</Copyright>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
+</Project>
