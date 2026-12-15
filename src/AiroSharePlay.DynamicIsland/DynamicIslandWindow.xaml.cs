@@ -1007,6 +1007,7 @@ public partial class DynamicIslandWindow : Window
                 IslandClock12Btn.IsChecked = !tb.ClockUse24Hour;
                 IslandAutoHideToggle.IsChecked = tb.IslandAutoHide;
                 IslandAutoRepairToggle.IsChecked = tb.AutoRepairOnNetworkSwitch;
+                IslandStartupToggle.IsChecked = tb.StartOnWindowsStartup;
                 IslandSaveFolderText.Text = string.IsNullOrWhiteSpace(tb.SaveFolder)
                     ? "Downloads\\AiroSharePlay"
                     : tb.SaveFolder;
@@ -1066,14 +1067,15 @@ public partial class DynamicIslandWindow : Window
 
                 var entries = tb.ClipboardEntries ?? [];
                 ClipTabEmptyText.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                ClipTabItemsScroll.Visibility = entries.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                 ClipTabClearBtn.Visibility = entries.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                 var clipKey = string.Join("|", entries.Select(c => $"{c.Id}:{c.Title}"));
                 if (clipKey != _clipboardKey)
                 {
                     _clipboardKey = clipKey;
                     ClipTabItemsPanel.Children.Clear();
-                    foreach (var entry in entries)
-                        ClipTabItemsPanel.Children.Add(BuildClipboardRow(entry));
+                    for (int idx = 0; idx < entries.Count; idx++)
+                        ClipTabItemsPanel.Children.Add(BuildClipboardRow(entries[idx], isLast: idx == entries.Count - 1));
                     if (_mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Clipboard)
                         ReconcileExpandedImmediate();
                 }
@@ -1109,13 +1111,13 @@ public partial class DynamicIslandWindow : Window
         }
     }
 
-    UIElement BuildClipboardRow(IslandClipboardEntry entry)
+    UIElement BuildClipboardRow(IslandClipboardEntry entry, bool isLast = false)
     {
         var card = new Border
         {
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(10, 7, 10, 7),
-            Margin = new Thickness(0, 0, 0, 5),
+            Margin = new Thickness(0, 0, 0, isLast ? 0 : 5),
             BorderThickness = new Thickness(1),
         };
         card.SetResourceReference(Border.BackgroundProperty, "NotchSurface");
@@ -1161,12 +1163,15 @@ public partial class DynamicIslandWindow : Window
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Margin = new Thickness(0, 0, 8, 0),
         };
+        var cleanTitle = string.IsNullOrWhiteSpace(entry.Title)
+            ? "(Empty)"
+            : entry.Title.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ').Trim();
         var titleTxt = new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(entry.Title) ? "(Empty)" : entry.Title,
+            Text = cleanTitle,
             FontSize = 11.5,
             FontWeight = FontWeights.Medium,
-            HorizontalAlignment = HorizontalAlignment.Left,
+            TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         titleTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchText");
@@ -1174,7 +1179,7 @@ public partial class DynamicIslandWindow : Window
         {
             Text = entry.Subtitle,
             FontSize = 9.5,
-            HorizontalAlignment = HorizontalAlignment.Left,
+            TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         subTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchTextMuted");
@@ -3152,6 +3157,13 @@ public partial class DynamicIslandWindow : Window
     {
         if (_syncingToolsUi) return;
         _callbacks.ToggleAutoRepairNetwork?.Invoke(IslandAutoRepairToggle.IsChecked == true);
+        PulseBounce(1.02);
+    }
+
+    void IslandStartup_Click(object sender, RoutedEventArgs e)
+    {
+        if (_syncingToolsUi) return;
+        _callbacks.ToggleStartOnStartup?.Invoke(IslandStartupToggle.IsChecked == true);
         PulseBounce(1.02);
     }
 

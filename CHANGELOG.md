@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.20
+### Start on Windows Startup, Installer Quick Start Guide & Clipboard Last-5 Layout Fix
+- **Start on Windows Startup (`Settings`):** Added **Start on Windows startup** toggle in Dynamic Island Settings (`StartOnWindowsStartup`, `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AiroNotch`) so AiroNotch can launch automatically on sign-in.
+- **Setup Installer Guide (`AiroNotch-Setup`):** Added a built-in **Installation & Quick Start Guide** inside the Windows Setup wizard covering UAC/driver provisioning, Nearby Drop, AirPlay/Chromecast mirroring, and PIN-protected PWA pairing.
+- **Clipboard Last-5 Display Fix:** Expanded the Clipboard tab list height (`MaxHeight=270`) and normalized multi-line previews (`TextWrapping=NoWrap` + `CharacterEllipsis`) so all 5 recent items display cleanly without clipping.
+
 ## v0.1.0
 ### Initial Stable Release of AiroNotch
 - **Complete Rebrand & New Icon:** Rebranded from AiroSharePlay to **AiroNotch** across desktop, tray, About page, PWA Web UI, and installer/portable packages using the new aerodynamic `AiroNotch` icon (`aironotch.svg` / `aironotch.ico`).

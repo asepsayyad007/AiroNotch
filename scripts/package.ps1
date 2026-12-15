@@ -641,19 +641,19 @@ internal sealed class SetupForm : Form
 
     public SetupForm(bool startUninstall)
     {
-        Text = "AiroSharePlay Setup v" + SetupApp.AppVersion;
-        ClientSize = new Size(500, 320);
+        Text = "AiroNotch Setup v" + SetupApp.AppVersion;
+        ClientSize = new Size(520, 472);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(24, 24, 30);
+        BackColor = Color.FromArgb(20, 22, 28);
         ForeColor = Color.FromArgb(242, 243, 247);
         Font = new Font("Segoe UI", 9.5f);
         try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
 
         var logoBox = new PictureBox
         {
-            Location = new Point(24, 20),
+            Location = new Point(24, 18),
             Size = new Size(44, 44),
             SizeMode = PictureBoxSizeMode.Zoom,
             BackColor = Color.Transparent
@@ -670,37 +670,37 @@ internal sealed class SetupForm : Form
 
         var title = new Label
         {
-            Text = startUninstall ? "Uninstall AiroSharePlay" : "Install AiroSharePlay v" + SetupApp.AppVersion,
+            Text = startUninstall ? "Uninstall AiroNotch" : "Install AiroNotch v" + SetupApp.AppVersion,
             Font = new Font("Segoe UI", 14f, FontStyle.Bold),
-            Location = new Point(78, 19),
+            Location = new Point(78, 17),
             AutoSize = true
         };
         var sub = new Label
         {
-            Text = "Native AirDrop & low-latency AirPlay receiver for Windows",
+            Text = "Dynamic Notch Hub for Windows — AirDrop, Quick Share, AirPlay & PWA Clipboard",
             ForeColor = Color.FromArgb(165, 170, 185),
-            Location = new Point(78, 49),
+            Location = new Point(78, 46),
             AutoSize = true
         };
 
-        var dirLbl = new Label { Text = "Install folder:", Location = new Point(24, 92), AutoSize = true };
+        var dirLbl = new Label { Text = "Install folder:", Location = new Point(24, 80), AutoSize = true };
         var defDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), SetupApp.AppName);
         _dirBox = new TextBox
         {
             Text = defDir,
-            Location = new Point(24, 114),
-            Width = 370,
-            BackColor = Color.FromArgb(38, 38, 48),
+            Location = new Point(24, 100),
+            Width = 390,
+            BackColor = Color.FromArgb(34, 36, 46),
             ForeColor = Color.White,
             BorderStyle = BorderStyle.FixedSingle
         };
         var browseBtn = new Button
         {
             Text = "Browse...",
-            Location = new Point(402, 112),
+            Location = new Point(422, 98),
             Size = new Size(74, 26),
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(46, 46, 58),
+            BackColor = Color.FromArgb(42, 44, 56),
             ForeColor = Color.White
         };
         browseBtn.Click += delegate
@@ -711,26 +711,56 @@ internal sealed class SetupForm : Form
             }
         };
 
-        _deskChk = new CheckBox { Text = "Create Desktop shortcut", Checked = true, Location = new Point(24, 152), AutoSize = true };
-        _fwChk = new CheckBox { Text = "Allow AirPlay & mDNS through Windows Firewall (recommended)", Checked = true, Location = new Point(24, 178), AutoSize = true };
-        _launchChk = new CheckBox { Text = "Launch AiroSharePlay after installation", Checked = true, Location = new Point(24, 204), AutoSize = true };
+        _deskChk = new CheckBox { Text = "Create Desktop shortcut", Checked = true, Location = new Point(24, 134), AutoSize = true };
+        _fwChk = new CheckBox { Text = "Allow AirDrop, AirPlay, mDNS & Clipboard through Windows Firewall", Checked = true, Location = new Point(24, 158), AutoSize = true };
+        _launchChk = new CheckBox { Text = "Launch AiroNotch after installation", Checked = true, Location = new Point(24, 182), AutoSize = true };
 
-        _bar = new ProgressBar { Location = new Point(24, 236), Size = new Size(452, 16), Visible = false };
-        _statusLbl = new Label { Text = "", ForeColor = Color.FromArgb(170, 195, 255), Location = new Point(24, 256), Size = new Size(452, 20) };
+        var guidePanel = new Panel
+        {
+            Location = new Point(24, 214),
+            Size = new Size(472, 162),
+            BackColor = Color.FromArgb(29, 31, 41),
+            BorderStyle = BorderStyle.FixedSingle
+        };
+        var guideTitle = new Label
+        {
+            Text = "Installation & Quick Start Guide",
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(96, 165, 250),
+            Location = new Point(10, 8),
+            AutoSize = true
+        };
+        var guideBody = new Label
+        {
+            Text =
+                "1. Install & Drivers: Click Install and approve UAC. Setup installs AiroNotch, registers the radio service, trusts signed Wi-Fi proxy/TAP drivers, and sets firewall rules.\r\n" +
+                "2. Nearby Drop: Click the top-center Notch -> pick Apple AirDrop (set iPhone to Everyone for 10m) or Android Quick Share.\r\n" +
+                "3. Screen Mirror: Keep both devices on the same LAN, then cast from iOS Control Center (AirPlay) or Android (Chromecast).\r\n" +
+                "4. PWA Clipboard & PIN: Toggle Clipboard Server On, set a 1-time PIN in Settings, and scan the QR code to pair.",
+            ForeColor = Color.FromArgb(198, 204, 218),
+            Font = new Font("Segoe UI", 8.5f),
+            Location = new Point(10, 29),
+            Size = new Size(452, 126)
+        };
+        guidePanel.Controls.Add(guideTitle);
+        guidePanel.Controls.Add(guideBody);
+
+        _bar = new ProgressBar { Location = new Point(24, 386), Size = new Size(472, 16), Visible = false };
+        _statusLbl = new Label { Text = "", ForeColor = Color.FromArgb(170, 195, 255), Location = new Point(24, 406), Size = new Size(472, 20) };
 
         _actionBtn = new Button
         {
             Text = startUninstall ? "Uninstall" : "Install",
-            Location = new Point(296, 278),
+            Location = new Point(316, 430),
             Size = new Size(92, 30),
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(108, 92, 255),
+            BackColor = Color.FromArgb(10, 132, 255),
             ForeColor = Color.White
         };
         _uninstBtn = new Button
         {
             Text = "Uninstall",
-            Location = new Point(24, 278),
+            Location = new Point(24, 430),
             Size = new Size(90, 30),
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.FromArgb(55, 42, 48),
@@ -740,10 +770,10 @@ internal sealed class SetupForm : Form
         _closeBtn = new Button
         {
             Text = "Cancel",
-            Location = new Point(396, 278),
+            Location = new Point(416, 430),
             Size = new Size(80, 30),
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(46, 46, 58),
+            BackColor = Color.FromArgb(42, 44, 56),
             ForeColor = Color.White
         };
 
@@ -755,7 +785,7 @@ internal sealed class SetupForm : Form
         _uninstBtn.Click += async delegate { await RunWorkAsync(true); };
         _closeBtn.Click += delegate { Close(); };
 
-        Controls.AddRange(new Control[] { logoBox, title, sub, dirLbl, _dirBox, browseBtn, _deskChk, _fwChk, _launchChk, _bar, _statusLbl, _uninstBtn, _actionBtn, _closeBtn });
+        Controls.AddRange(new Control[] { logoBox, title, sub, dirLbl, _dirBox, browseBtn, _deskChk, _fwChk, _launchChk, guidePanel, _bar, _statusLbl, _uninstBtn, _actionBtn, _closeBtn });
     }
 
     private async Task RunWorkAsync(bool uninstall)

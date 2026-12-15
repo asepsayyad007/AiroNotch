@@ -144,7 +144,8 @@ public sealed record IslandToolboxSnapshot(
     bool AutoRepairOnNetworkSwitch = true,
     bool ClipboardPinEnabled = false,
     string ClipboardPin = "",
-    int ClipboardAuthSessions = 0);
+    int ClipboardAuthSessions = 0,
+    bool StartOnWindowsStartup = false);
 
 public sealed record IslandClipboardItem(
     string Source,
@@ -254,4 +255,5 @@ public sealed class IslandCallbacks
     public Action? DismissSwitchWarning { get; init; }
     public Action<bool>? ToggleIslandAutoHide { get; init; }
     public Action<bool>? ToggleAutoRepairNetwork { get; init; }
+    public Action<bool>? ToggleStartOnStartup { get; init; }
 }

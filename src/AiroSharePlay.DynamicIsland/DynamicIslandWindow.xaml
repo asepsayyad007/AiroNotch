@@ -1469,7 +1469,7 @@
                     </DockPanel>
                     <TextBlock x:Name="ClipTabEmptyText" Text="No shared clipboard items yet — share from phone or copy text on PC."
                                FontSize="11" Foreground="{DynamicResource NotchTextMuted}" TextAlignment="Center" Padding="0,8"/>
-                    <ScrollViewer MaxHeight="212" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer x:Name="ClipTabItemsScroll" MaxHeight="270" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                       <StackPanel x:Name="ClipTabItemsPanel"/>
                     </ScrollViewer>
                   </StackPanel>
@@ -1664,6 +1664,13 @@
                         <TextBlock Text="Switches Wi-Fi / Ethernet live without app restart" FontSize="10.5" Foreground="{DynamicResource NotchTextSub}"/>
                       </StackPanel>
                     </DockPanel>
+                    <DockPanel Margin="0,0,0,9">
+                      <CheckBox x:Name="IslandStartupToggle" DockPanel.Dock="Right" Style="{StaticResource AppleSwitch}" Click="IslandStartup_Click"/>
+                      <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="Start on Windows startup" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource NotchText}"/>
+                        <TextBlock Text="Launch AiroNotch automatically when signing in" FontSize="10.5" Foreground="{DynamicResource NotchTextSub}"/>
+                      </StackPanel>
+                    </DockPanel>
                     <DockPanel>
                       <Button DockPanel.Dock="Right" Style="{StaticResource PillBtn}" Content="Browse" Padding="11,4"
                               FontSize="10.5" VerticalAlignment="Center" Margin="10,0,0,0"
@@ -1796,7 +1803,7 @@
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                           <TextBlock Text="AiroNotch" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchText}"/>
                           <Border Background="{DynamicResource NotchAccentSubtle}" CornerRadius="6" Padding="6,1.5" Margin="7,0,0,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="IslandAboutVersionText" Text="v0.1.0" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchAccent}"/>
+                            <TextBlock x:Name="IslandAboutVersionText" Text="v0.1.20" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchAccent}"/>
                           </Border>
                         </StackPanel>
                         <TextBlock Text="GPL-3.0 · Local AirDrop, Quick Share &amp; Mirroring" FontSize="10" Foreground="{DynamicResource NotchTextMuted}"/>

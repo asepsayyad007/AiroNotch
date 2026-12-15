@@ -864,6 +864,16 @@ try
     bool restarted = srv.Start(pinCs);
     Check(stoppedClean && restarted && srv.IsRunning,
         "ClipboardServer Stop clears sessions and Start toggles cleanly back on");
+
+    string testRunKey = @"Software\AiroNotchTest\StartupRun";
+    bool addedRun = SettingsStore.ApplyWindowsStartup(true, @"C:\Program Files\AiroNotch\AiroSharePlay.exe", testRunKey);
+    bool isRunOn = SettingsStore.IsWindowsStartupEnabled(testRunKey);
+    bool removedRun = SettingsStore.ApplyWindowsStartup(false, subKey: testRunKey);
+    bool isRunOff = !SettingsStore.IsWindowsStartupEnabled(testRunKey);
+    try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\AiroNotchTest", throwOnMissingSubKey: false); } catch { }
+    Check(addedRun && isRunOn && removedRun && isRunOff &&
+          SettingsStore.BuildStartupRunCommand(@"C:\App\AiroNotch.exe") == "\"C:\\App\\AiroNotch.exe\"",
+        "SettingsStore.ApplyWindowsStartup toggles HKCU Run key cleanly");
 }
 finally
 {

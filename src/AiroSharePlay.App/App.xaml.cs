@@ -190,6 +190,8 @@ public partial class App : Application
         showThread.Start();
 
         Settings = SettingsStore.Load();
+        if (Settings.StartOnWindowsStartup)
+            SettingsStore.ApplyWindowsStartup(true);
         ApplyTheme();
         WifiCompatibility = Core.WifiCompatibility.ScanSystem();
         _capabilityReport = CapabilityDiagnostics.Evaluate(WifiCompatibility);
@@ -2514,7 +2516,8 @@ public partial class App : Application
             NearbySwitchWarning: _nearbySwitchWarning,
             IsServiceRepairing: _isRepairingService,
             IslandAutoHide: Settings.IslandAutoHide,
-            AutoRepairOnNetworkSwitch: Settings.AutoRepairOnNetworkSwitch);
+            AutoRepairOnNetworkSwitch: Settings.AutoRepairOnNetworkSwitch,
+            StartOnWindowsStartup: Settings.StartOnWindowsStartup);
 
         bool airdropHoldingCard = !IsQuickShareMode && Settings.AirDropEnabled &&
                                   (RadioOn || string.Equals(RadioState, "starting", StringComparison.OrdinalIgnoreCase));
@@ -2808,6 +2811,13 @@ public partial class App : Application
         {
             Settings.ClipboardAutoOpenLinks = enabled;
             SettingsStore.Save(Settings);
+            SyncDynamicIsland();
+        },
+        ToggleStartOnStartup = enabled =>
+        {
+            Settings.StartOnWindowsStartup = enabled;
+            SettingsStore.Save(Settings);
+            SettingsStore.ApplyWindowsStartup(enabled);
             SyncDynamicIsland();
         },
         CopyStringToPc = text =>

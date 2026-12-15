@@ -44,6 +44,7 @@ public sealed class AppSettings
     public bool DynamicIslandEnabled { get; set; } = true;
     public bool IslandAutoHide { get; set; } = true;
     public bool AutoRepairOnNetworkSwitch { get; set; } = true;
+    public bool StartOnWindowsStartup { get; set; } = false;
     public bool ClockUse24Hour { get; set; } = false;
     public bool PrivacyIndicatorsEnabled { get; set; } = true;
 
@@ -162,6 +163,51 @@ public static class SettingsStore
         for (int i = 0; i < len; i++)
             chars[i] = (char)('0' + RandomNumberGenerator.GetInt32(0, 10));
         return new string(chars);
+    }
+
+    const string StartupRunSubKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string StartupRunValueName = "AiroNotch";
+
+    public static string BuildStartupRunCommand(string exePath) => $"\"{exePath.Trim()}\"";
+
+    public static bool ApplyWindowsStartup(bool enabled, string? exePath = null, string? subKey = null)
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(subKey ?? StartupRunSubKey);
+            if (key is null) return false;
+            if (enabled)
+            {
+                var path = string.IsNullOrWhiteSpace(exePath) ? Environment.ProcessPath : exePath;
+                if (string.IsNullOrWhiteSpace(path) || !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                key.SetValue(StartupRunValueName, BuildStartupRunCommand(path), Microsoft.Win32.RegistryValueKind.String);
+                key.DeleteValue("AiroSharePlay", throwOnMissingValue: false);
+            }
+            else
+            {
+                key.DeleteValue(StartupRunValueName, throwOnMissingValue: false);
+                key.DeleteValue("AiroSharePlay", throwOnMissingValue: false);
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool IsWindowsStartupEnabled(string? subKey = null)
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(subKey ?? StartupRunSubKey, writable: false);
+            return key?.GetValue(StartupRunValueName) is string s && !string.IsNullOrWhiteSpace(s);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static string SanitizeMdnsLabel(string? raw)
