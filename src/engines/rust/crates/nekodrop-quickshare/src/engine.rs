@@ -30,7 +30,7 @@ const BLE_TTL: Duration = Duration::from_secs(20);
 const LAN_LIMIT: Duration = Duration::from_secs(25);
 const SEND_LIMIT: Duration = Duration::from_secs(50);
 const BLUETOOTH_LIMIT: Duration = Duration::from_secs(60);
-const BROWSE: Duration = Duration::from_millis(1500);
+const BROWSE: Duration = Duration::from_secs(3);
 const PROGRESS: Duration = Duration::from_millis(180);
 
 pub struct Config {

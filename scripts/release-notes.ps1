@@ -23,16 +23,17 @@ $sums = if (Test-Path $sumPath) { (Get-Content -LiteralPath $sumPath -Raw).Trim(
 $notes = @'
 # AiroNotch __TAG__
 
-**Dynamic Notch Hub for Windows 10 & 11** — Native Apple AirDrop (`AWDL`), Google Quick Share, AirPlay & Chromecast Mirroring, Built-In Wi-Fi Manager, Media Controls (`SMTC`), and PIN-Protected Mobile PWA Clipboard with bundled Apple-signed iOS Shortcuts.
+**Dynamic Notch Hub for Windows 10 & 11** — Native Apple AirDrop (`AWDL`), Google Quick Share, Bluetooth Phone Hub (`HFP` Calls, `Recents`, `Contacts`, `SMS/ANCS`, `OTP Extractor`, Live Battery & Phone Media), AirPlay & Chromecast Mirroring, Built-In Wi-Fi Manager, and PIN-Protected Mobile PWA Clipboard.
 
 ## What's New in __TAG__
 __SECTION__
 
 ## Quick Start
 1. **Install or Run Portable:** Launch `AiroNotch-Setup-__TAG__-win-x64.exe` *(recommended)* or `AiroNotch-Portable-__TAG__-win-x64.exe`.
-2. **Nearby Drop (`AirDrop` / `Quick Share`):** Pick one active mode in the Notch; set AirDrop to **Everyone for 10 Minutes** on iPhone/Mac (or Quick Share on Android), then drag & drop or share files directly.
-3. **Wireless Display (`AirPlay` / `Chromecast`):** Keep both devices on the same LAN and cast from Control Center (iOS/macOS) or Google Cast (Android).
-4. **PWA Clipboard & Shortcuts:** Toggle the Clipboard Server **On**, optionally set a 1-time **PIN** in Settings, and scan the QR code from your phone.
+2. **Bluetooth Phone Hub & Media:** Connect your **iPhone** or **Android** via the **Bluetooth** tab for live battery, `Recents`, `Contacts`, `Messages`, OTP popups, and **Media** (`AMS` / `Phone Audio`).
+3. **Nearby Drop (`AirDrop` / `Quick Share`):** Pick one active mode in the Notch; set AirDrop to **Everyone for 10 Minutes** on iPhone/Mac (or Quick Share on Android), then drag & drop or share files directly.
+4. **Wireless Display (`AirPlay` / `Chromecast`):** Keep both devices on the same LAN and cast from Control Center (iOS/macOS) or Google Cast (Android).
+5. **PWA Clipboard & Shortcuts:** Toggle the Clipboard Server **On**, optionally set a 1-time **PIN** in Settings, and scan the QR code from your phone.
 
 ## Downloads
 | Package | Recommended For | What's Inside |

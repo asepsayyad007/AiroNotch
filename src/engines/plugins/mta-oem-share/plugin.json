@@ -1,0 +1,15 @@
+{
+  "id": "mta-oem-share",
+  "name": "OEM Share (Xiaomi · Huawei · realme)",
+  "version": "0.1.0",
+  "author": "AiroNotch",
+  "description": "LAN mDNS discovery for Mutual Transfer Alliance (Xiaomi Mi Share, realme, OPPO, vivo) and Huawei Share devices.",
+  "category": "sharing",
+  "brands": ["Xiaomi", "Huawei", "realme", "OPPO", "vivo", "HONOR"],
+  "executable": "mta_plugin.py",
+  "requiresLan": true,
+  "requiresBluetooth": false,
+  "supportsSend": true,
+  "supportsReceive": false,
+  "settingsSchema": []
+}

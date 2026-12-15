@@ -71,7 +71,12 @@ public partial class DynamicIslandWindow : Window
     bool _radarPulseAnim;
     bool _eqBarsAnim;
     bool _offerWaveAnim;
+    bool _callRingAnim;
+    bool _callWaveAnim;
     bool _compactMediaVisible;
+    bool _compactBatteryVisible;
+    bool _compactMissedVisible;
+    bool _compactUnreadVisible;
     bool _compactShowingTime = true;
     bool _expandedShowingTime = true;
     const long CompactIdleFadeMs = 3 * 60 * 1000;
@@ -115,6 +120,28 @@ public partial class DynamicIslandWindow : Window
     string? _wifiExpandedSsid;
     string? _wifiPasswordNeededSsid;
     string? _wifiPendingJoinSsid;
+    string? _pluginsKey;
+    string? _btDevicesKey;
+    string? _btNearbyKey;
+    string? _btContactsKey;
+    string? _btRecentsKey;
+    string? _btMessagesKey;
+    string? _btNotifsKey;
+    bool _syncContactsSpinning;
+    bool _syncRecentsSpinning;
+    bool _syncMessagesSpinning;
+    bool _syncingMediaSrc;
+    string? _selectedBtDeviceId;
+    bool _btShowNearby;
+    string? _btPairingKey;
+    sealed record BtDetailItem(string Sender, string TargetRecipient, string Body, string Meta, bool IsMessage, bool IsOutgoing);
+    BtDetailItem? _btActiveDetail;
+    BtDetailItem? _pendingNotchBannerItem;
+    DispatcherTimer? _expandedNotifTimer;
+    bool _compactChargingAnim;
+    bool _otpNoticeActive;
+    string _activeOtpCode = "";
+    DispatcherTimer? _otpTimer;
     readonly List<(string Id, Border SwatchBorder)> _themeSwatchBorders = [];
 
     public IslandDisplayMode CurrentMode => _mode;
@@ -353,6 +380,272 @@ public partial class DynamicIslandWindow : Window
         ReconcileMode(pulseOnChange: true);
     }
 
+    public void ShowOtpPopup(string code, string sender, string appName)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return;
+        if (_tucked) UntuckIsland(expandHub: false);
+
+        var src = string.IsNullOrWhiteSpace(sender)
+            ? (string.IsNullOrWhiteSpace(appName) ? "SMS" : appName)
+            : (string.IsNullOrWhiteSpace(appName) || string.Equals(sender, appName, StringComparison.OrdinalIgnoreCase)
+                ? sender.Trim()
+                : $"{sender.Trim()} · {appName}");
+        if (src.Length > 30) src = src[..29] + "…";
+
+        _activeOtpCode = code.Trim();
+        _otpNoticeActive = true;
+
+        OtpSourceText.Text = $"OTP Code · {src}";
+        OtpCodeText.Text = _activeOtpCode;
+        OtpCopyBtn.Content = "Copy";
+
+        if (ExpandedBtNotifBanner is not null)
+        {
+            ExpandedBtNotifCopyOtpBtn.Content = $"Copy {_activeOtpCode}";
+            ExpandedBtNotifCopyOtpBtn.Visibility = Visibility.Visible;
+            var otpDetail = new BtDetailItem(
+                Sender: src,
+                TargetRecipient: sender,
+                Body: $"Verification Code / OTP: {_activeOtpCode}",
+                Meta: $"{(string.IsNullOrWhiteSpace(appName) ? "OTP" : appName)} · {DateTime.Now:t}",
+                IsMessage: true,
+                IsOutgoing: false);
+            _pendingNotchBannerItem = otpDetail;
+            ShowExpandedBluetoothNotifBanner(otpDetail, TimeSpan.FromSeconds(10.0), keepOtpButton: true);
+        }
+
+        _otpTimer?.Stop();
+        _otpTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10.0) };
+        _otpTimer.Tick += (_, _) => DismissOtpPopup();
+        _otpTimer.Start();
+
+        if (!_headless && OtpCountdownFill is not null)
+        {
+            OtpCountdownFill.BeginAnimation(WidthProperty, null);
+            OtpCountdownFill.Width = 336;
+            OtpCountdownFill.BeginAnimation(WidthProperty, new DoubleAnimation(336, 0, TimeSpan.FromSeconds(10.0)));
+        }
+
+        AnimateNotificationPanel(PanelOtp);
+        ReconcileMode(pulseOnChange: true);
+    }
+
+    void DismissOtpPopup()
+    {
+        _otpTimer?.Stop();
+        _otpTimer = null;
+        if (!_otpNoticeActive) return;
+        _otpNoticeActive = false;
+        _activeOtpCode = "";
+        if (ExpandedBtNotifCopyOtpBtn is not null)
+            ExpandedBtNotifCopyOtpBtn.Visibility = Visibility.Collapsed;
+        ReconcileMode(pulseOnChange: false);
+    }
+
+    public void ShowBluetoothOutgoingMessageNotice(string recipient, string previewOrStatus, bool isCompleted, bool ok)
+    {
+        if (_tucked) UntuckIsland(expandHub: false);
+        var who = string.IsNullOrWhiteSpace(recipient) ? "Contact" : recipient.Trim();
+        var text = isCompleted
+            ? (ok ? $"Sent to {who}" : $"SMS failed · {who}")
+            : $"Sending to {who}…";
+        if (text.Length > 36) text = text[..35] + "…";
+        var tone = !isCompleted ? "NotchAccent" : (ok ? "NotchSuccess" : "NotchWarning");
+        var notice = new CompactServiceNotice(
+            text,
+            BrandIconKind.AirDrop,
+            tone,
+            true,
+            GlyphChar: isCompleted ? "\uE8BD" : "\uE724");
+        ShowCompactServiceNotice(notice, TimeSpan.FromSeconds(isCompleted ? 3.8 : 2.5));
+        if (_snapshot is not null) ApplySnapshotToUi(_snapshot);
+        ReconcileMode(pulseOnChange: isCompleted);
+    }
+
+    public void ShowBluetoothNotification(string appName, string title, string message, bool isMessage)
+    {
+        if (_tucked) UntuckIsland(expandHub: false);
+        var head = string.IsNullOrWhiteSpace(title) ? appName : title.Trim();
+        var fullBody = string.IsNullOrWhiteSpace(message) ? head : message.Trim();
+        var detail = new BtDetailItem(
+            Sender: head,
+            TargetRecipient: head,
+            Body: fullBody,
+            Meta: $"{(string.IsNullOrWhiteSpace(appName) ? "Phone" : appName)} · {DateTime.Now:t}",
+            IsMessage: isMessage,
+            IsOutgoing: false);
+        _pendingNotchBannerItem = detail;
+
+        var summary = string.IsNullOrWhiteSpace(message) ? head : $"{head}: {message}";
+        if (summary.Length > 36) summary = summary[..35] + "…";
+        var notice = new CompactServiceNotice(
+            summary,
+            BrandIconKind.AirDrop,
+            isMessage ? "NotchSuccess" : "NotchAccent",
+            true,
+            GlyphChar: isMessage ? "\uE8BD" : "\uEA8F");
+        ShowCompactServiceNotice(notice, TimeSpan.FromSeconds(5.5));
+        ShowExpandedBluetoothNotifBanner(detail, TimeSpan.FromSeconds(6.0), keepOtpButton: false);
+        if (_snapshot is not null) ApplySnapshotToUi(_snapshot);
+        ReconcileMode(pulseOnChange: true);
+    }
+
+    void ShowExpandedBluetoothNotifBanner(BtDetailItem detail, TimeSpan duration, bool keepOtpButton = false)
+    {
+        if (ExpandedBtNotifBanner is null) return;
+        if (!keepOtpButton && ExpandedBtNotifCopyOtpBtn is not null)
+            ExpandedBtNotifCopyOtpBtn.Visibility = Visibility.Collapsed;
+        ExpandedBtNotifTitleText.Text = $"{detail.Sender} · {detail.Meta}";
+        ExpandedBtNotifBodyText.Text = detail.Body;
+        var fgKey = detail.IsMessage ? "NotchSuccess" : "NotchAccent";
+        var bgKey = detail.IsMessage ? "NotchSuccessSubtle" : "NotchAccentSubtle";
+        ExpandedBtNotifBanner.SetResourceReference(Border.BorderBrushProperty, fgKey);
+        ExpandedBtNotifBadge.SetResourceReference(Border.BackgroundProperty, bgKey);
+        ExpandedBtNotifGlyph.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        ExpandedBtNotifGlyph.Text = detail.IsMessage ? "\uE8BD" : "\uEA8F";
+        ExpandedBtNotifBanner.Visibility = Visibility.Visible;
+
+        _expandedNotifTimer?.Stop();
+        _expandedNotifTimer = new DispatcherTimer { Interval = duration };
+        _expandedNotifTimer.Tick += (_, _) => DismissExpandedBluetoothNotifBanner();
+        _expandedNotifTimer.Start();
+    }
+
+    void DismissExpandedBluetoothNotifBanner()
+    {
+        _expandedNotifTimer?.Stop();
+        _expandedNotifTimer = null;
+        if (ExpandedBtNotifBanner is not null)
+            ExpandedBtNotifBanner.Visibility = Visibility.Collapsed;
+        if (_mode == IslandDisplayMode.Expanded)
+            ReconcileExpandedImmediate();
+    }
+
+    void OpenBluetoothDetail(BtDetailItem detail, bool expandToBtTab = false)
+    {
+        _btActiveDetail = detail;
+        BtDetailSenderText.Text = detail.IsOutgoing ? $"To {detail.TargetRecipient}" : detail.Sender;
+        BtDetailMetaText.Text = detail.Meta;
+        BtDetailBodyText.Text = detail.Body;
+        var fgKey = detail.IsMessage ? "NotchSuccess" : "NotchAccent";
+        var bgKey = detail.IsMessage ? "NotchSuccessSubtle" : "NotchAccentSubtle";
+        BtMessageDetailCard.SetResourceReference(Border.BorderBrushProperty, fgKey);
+        BtDetailBadge.SetResourceReference(Border.BackgroundProperty, bgKey);
+        BtDetailGlyph.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        BtDetailGlyph.Text = detail.IsMessage ? "\uE8BD" : "\uEA8F";
+
+        var resolvedPhone = ResolveContactOrNumber(detail.TargetRecipient);
+        BtDetailCallBtn.Visibility = !string.IsNullOrEmpty(resolvedPhone) ? Visibility.Visible : Visibility.Collapsed;
+        BtDetailReplyBtn.Visibility = detail.IsOutgoing ? Visibility.Collapsed : Visibility.Visible;
+        BtMessageDetailCard.Visibility = Visibility.Visible;
+
+        if (expandToBtTab)
+        {
+            if (detail.IsMessage) BtSubMessagesBtn.IsChecked = true;
+            else BtSubNotifsBtn.IsChecked = true;
+            ExpandHub(IslandHubTab.Bluetooth);
+        }
+        ReconcileExpandedImmediate();
+    }
+
+    string ResolveContactOrNumber(string nameOrPhone)
+    {
+        if (string.IsNullOrWhiteSpace(nameOrPhone)) return "";
+        var contactMatch = (_snapshot?.Bluetooth?.Contacts ?? [])
+            .FirstOrDefault(c => string.Equals(c.Name.Trim(), nameOrPhone.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (contactMatch is not null) return contactMatch.Phone;
+        var digits = new string(nameOrPhone.Where(c => char.IsDigit(c) || c == '+').ToArray());
+        return digits.Length >= 3 ? digits : "";
+    }
+
+    public void ShowBluetoothConnectionNotice(string deviceName, bool connected)
+    {
+        if (_tucked) UntuckIsland(expandHub: false);
+        var cleanName = string.IsNullOrWhiteSpace(deviceName) ? "Device" : deviceName.Trim();
+        var suffix = connected ? " · Connected" : " · Disconnected";
+        int maxNameLen = Math.Max(8, 36 - suffix.Length);
+        if (cleanName.Length > maxNameLen)
+            cleanName = cleanName[..(maxNameLen - 1)] + "…";
+        var notice = new CompactServiceNotice(
+            cleanName + suffix,
+            BrandIconKind.AirDrop,
+            connected ? "NotchSuccess" : "NotchDanger",
+            true,
+            GlyphChar: "\uE702");
+        ShowCompactServiceNotice(notice, TimeSpan.FromSeconds(connected ? 3.2 : 4.2));
+        if (_snapshot is not null) ApplySnapshotToUi(_snapshot);
+        ReconcileMode(pulseOnChange: false);
+    }
+
+    public void ShowMobileChargingEffect(string deviceName, int percent, int chargeDelta, bool justStarted)
+    {
+        if (_tucked) UntuckIsland(expandHub: false);
+        var cleanName = string.IsNullOrWhiteSpace(deviceName) ? "Phone" : deviceName.Trim();
+        if (justStarted)
+        {
+            var suffix = " · Charging";
+            int maxLen = Math.Max(8, 34 - suffix.Length);
+            if (cleanName.Length > maxLen) cleanName = cleanName[..(maxLen - 1)] + "…";
+            var notice = new CompactServiceNotice(
+                cleanName + suffix,
+                BrandIconKind.AirDrop,
+                "NotchSuccess",
+                true,
+                GlyphChar: "\uE945");
+            ShowCompactServiceNotice(notice, TimeSpan.FromSeconds(4.5));
+        }
+
+        if (_snapshot is not null) ApplySnapshotToUi(_snapshot);
+        AnimateChargingPulse(justStarted);
+        ReconcileMode(pulseOnChange: justStarted);
+    }
+
+    void AnimateChargingPulse(bool major)
+    {
+        if (_headless) return;
+        PulseBounce(major ? 1.068 : 1.032);
+        Kick(major ? 2.6 : 1.1);
+        if (IslandShine is not null)
+        {
+            IslandShine.BeginAnimation(OpacityProperty, new DoubleAnimation(0, major ? 0.65 : 0.35, TimeSpan.FromMilliseconds(260))
+            {
+                AutoReverse = true,
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
+            });
+        }
+        if (CompactPhoneBatteryScale is not null)
+        {
+            var pop = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.55 };
+            var from = major ? 0.78 : 0.88;
+            CompactPhoneBatteryScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(from, 1.0, TimeSpan.FromMilliseconds(340)) { EasingFunction = pop });
+            CompactPhoneBatteryScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(from, 1.0, TimeSpan.FromMilliseconds(340)) { EasingFunction = pop });
+        }
+    }
+
+    void SetCompactChargingAnimation(bool active)
+    {
+        if (_headless) return;
+        if (active && !_compactChargingAnim)
+        {
+            _compactChargingAnim = true;
+            var ease = new SineEase { EasingMode = EasingMode.EaseInOut };
+            CompactBatteryGlyphScale?.BeginAnimation(ScaleTransform.ScaleXProperty,
+                new DoubleAnimation(0.90, 1.28, TimeSpan.FromMilliseconds(680)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = ease });
+            CompactBatteryGlyphScale?.BeginAnimation(ScaleTransform.ScaleYProperty,
+                new DoubleAnimation(0.90, 1.28, TimeSpan.FromMilliseconds(680)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = ease });
+            CompactPhoneBatteryBadge?.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0.76, 1.0, TimeSpan.FromMilliseconds(850)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = ease });
+        }
+        else if (!active && _compactChargingAnim)
+        {
+            _compactChargingAnim = false;
+            CompactBatteryGlyphScale?.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            CompactBatteryGlyphScale?.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            CompactPhoneBatteryBadge?.BeginAnimation(OpacityProperty, null);
+            if (CompactPhoneBatteryBadge is not null) CompactPhoneBatteryBadge.Opacity = 1.0;
+        }
+    }
+
     public void ShowCompactClipboardNotice(string label, bool isOutgoing = false)
     {
         if (_tucked) UntuckIsland(expandHub: false);
@@ -389,7 +682,9 @@ public partial class DynamicIslandWindow : Window
     {
         _userExpanded = false;
         _expandFgHwnd = IntPtr.Zero;
+        _btShowNearby = false;
         ExitInputFocus();
+        _callbacks.StopBluetoothDiscovery?.Invoke();
         ReconcileMode(pulseOnChange: false);
     }
 
@@ -404,6 +699,7 @@ public partial class DynamicIslandWindow : Window
         {
             HubTabDrop.IsChecked = tab == IslandHubTab.Drop;
             HubTabWifi.IsChecked = tab == IslandHubTab.Wifi;
+            HubTabBluetooth.IsChecked = tab == IslandHubTab.Bluetooth;
             HubTabClipboard.IsChecked = tab == IslandHubTab.Clipboard;
             HubTabMirror.IsChecked = tab == IslandHubTab.Mirror;
             HubTabMedia.IsChecked = tab == IslandHubTab.Media;
@@ -415,6 +711,7 @@ public partial class DynamicIslandWindow : Window
         }
         TabBodyDrop.Visibility = tab == IslandHubTab.Drop ? Visibility.Visible : Visibility.Collapsed;
         TabBodyWifi.Visibility = tab == IslandHubTab.Wifi ? Visibility.Visible : Visibility.Collapsed;
+        TabBodyBluetooth.Visibility = tab == IslandHubTab.Bluetooth ? Visibility.Visible : Visibility.Collapsed;
         TabBodyClipboard.Visibility = tab == IslandHubTab.Clipboard ? Visibility.Visible : Visibility.Collapsed;
         TabBodyMirror.Visibility = tab == IslandHubTab.Mirror ? Visibility.Visible : Visibility.Collapsed;
         TabBodyMedia.Visibility = tab == IslandHubTab.Media ? Visibility.Visible : Visibility.Collapsed;
@@ -422,6 +719,16 @@ public partial class DynamicIslandWindow : Window
         TabBodyAbout.Visibility = tab == IslandHubTab.About ? Visibility.Visible : Visibility.Collapsed;
         if (tab != IslandHubTab.Wifi)
             ExitInputFocus();
+        if (tab == IslandHubTab.Bluetooth)
+        {
+            bool anyConnected = _snapshot?.Bluetooth?.Devices?.Any(d => d.Connected) == true;
+            if (!anyConnected || _btShowNearby)
+                _callbacks.ScanBluetooth?.Invoke();
+        }
+        else
+        {
+            _callbacks.StopBluetoothDiscovery?.Invoke();
+        }
 
         AnimateTabEntrance();
         if (_mode == IslandDisplayMode.Expanded || _userExpanded)
@@ -711,27 +1018,160 @@ public partial class DynamicIslandWindow : Window
         bool mediaStateChanged = showMediaIcon != _compactMediaVisible;
         _compactMediaVisible = showMediaIcon;
         CompactMediaBtn.Visibility = showMediaIcon ? Visibility.Visible : Visibility.Collapsed;
+
+        var btPhoneWithBat =
+            s.Bluetooth?.Devices?.FirstOrDefault(d => d.Connected && d.Kind == "Phone" && d.BatteryPercent is int) ??
+            s.Bluetooth?.Devices?.FirstOrDefault(d => d.Connected && d.BatteryPercent is int);
+        bool showChargingBannerAndBadge = _compactServiceNotice is { GlyphChar: "\uE945" };
+        if ((!showTitle || showChargingBannerAndBadge) && btPhoneWithBat?.BatteryPercent is int phoneBat)
+        {
+            bool charging = btPhoneWithBat.IsCharging;
+            var (fgKey, bgKey) = charging ? ("NotchSuccess", "NotchSuccessSubtle") : GetBatteryColorKeys(phoneBat);
+            CompactPhoneBatteryBadge.Visibility = Visibility.Visible;
+            CompactPhoneBatteryBadge.SetResourceReference(Border.BackgroundProperty, bgKey);
+            if (charging)
+                CompactPhoneBatteryBadge.SetResourceReference(Border.BorderBrushProperty, "NotchSuccess");
+            else
+                CompactPhoneBatteryBadge.BorderBrush = Brushes.Transparent;
+            CompactPhoneBatteryGlyph.Text = charging ? "\uE945" : "\uE8EA";
+            CompactPhoneBatteryText.Text = $"{phoneBat}%";
+            CompactPhoneBatteryText.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+            CompactPhoneBatteryGlyph.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+            CompactPhoneBatteryBadge.ToolTip = charging
+                ? (btPhoneWithBat.ChargeDelta > 0
+                    ? $"Charging · {phoneBat}% (+{btPhoneWithBat.ChargeDelta}% this session)"
+                    : $"Charging · {phoneBat}%")
+                : $"Battery · {phoneBat}%";
+            SetCompactChargingAnimation(charging);
+
+            if (ExpandedPhoneBatteryBadge is not null && ExpandedPhoneBatteryBox is not null &&
+                ExpandedPhoneBatteryGlyph is not null && ExpandedPhoneBatteryText is not null)
+            {
+                ExpandedPhoneBatteryBadge.Visibility = Visibility.Visible;
+                ExpandedPhoneBatteryBox.SetResourceReference(Border.BackgroundProperty, bgKey);
+                if (charging)
+                    ExpandedPhoneBatteryBox.SetResourceReference(Border.BorderBrushProperty, "NotchSuccess");
+                else
+                    ExpandedPhoneBatteryBox.BorderBrush = Brushes.Transparent;
+                ExpandedPhoneBatteryGlyph.Text = charging ? "\uE945" : "\uE8EA";
+                ExpandedPhoneBatteryText.Text = $"{phoneBat}%";
+                ExpandedPhoneBatteryGlyph.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+                ExpandedPhoneBatteryText.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+                ExpandedPhoneBatteryBadge.ToolTip = $"{btPhoneWithBat.Name} · {phoneBat}%";
+            }
+        }
+        else
+        {
+            CompactPhoneBatteryBadge.Visibility = Visibility.Collapsed;
+            SetCompactChargingAnimation(false);
+            if (ExpandedPhoneBatteryBadge is not null)
+                ExpandedPhoneBatteryBadge.Visibility = Visibility.Collapsed;
+        }
+
+        int unreadMissed = s.Bluetooth?.UnreadMissedCalls ?? 0;
+        int unreadMsgs = s.Bluetooth?.UnreadMessages ?? 0;
+
+        bool showCompactAlerts = !showTitle;
+        CompactMissedCallBadge.Visibility = showCompactAlerts && unreadMissed > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CompactMissedCallCountText.Text = unreadMissed > 9 ? "9+" : unreadMissed.ToString();
+        CompactMissedCallCountText.Visibility = unreadMissed > 1 ? Visibility.Visible : Visibility.Collapsed;
+
+        CompactUnreadMsgBadge.Visibility = showCompactAlerts && unreadMsgs > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CompactUnreadMsgCountText.Text = unreadMsgs > 9 ? "9+" : unreadMsgs.ToString();
+        CompactUnreadMsgCountText.Visibility = unreadMsgs > 1 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (ExpandedMissedCallBadge is not null && ExpandedMissedCallText is not null)
+        {
+            ExpandedMissedCallBadge.Visibility = unreadMissed > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ExpandedMissedCallText.Text = unreadMissed > 9 ? "9+" : unreadMissed.ToString();
+        }
+        if (ExpandedUnreadMsgBadge is not null && ExpandedUnreadMsgText is not null)
+        {
+            ExpandedUnreadMsgBadge.Visibility = unreadMsgs > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ExpandedUnreadMsgText.Text = unreadMsgs > 9 ? "9+" : unreadMsgs.ToString();
+        }
+
+        bool batteryVisChanged = (CompactPhoneBatteryBadge.Visibility == Visibility.Visible) != _compactBatteryVisible;
+        bool missedVisChanged = (CompactMissedCallBadge.Visibility == Visibility.Visible) != _compactMissedVisible;
+        bool unreadVisChanged = (CompactUnreadMsgBadge.Visibility == Visibility.Visible) != _compactUnreadVisible;
+        _compactBatteryVisible = CompactPhoneBatteryBadge.Visibility == Visibility.Visible;
+        _compactMissedVisible = CompactMissedCallBadge.Visibility == Visibility.Visible;
+        _compactUnreadVisible = CompactUnreadMsgBadge.Visibility == Visibility.Visible;
+
         CompactIdleLeft.Visibility = Visibility.Visible;
         CompactRightText.Visibility = Visibility.Visible;
         SetEqBarsAnimation(showMediaIcon);
-        if (mediaStateChanged && _mode == IslandDisplayMode.Compact)
+        if ((mediaStateChanged || batteryVisChanged || missedVisChanged || unreadVisChanged) && _mode == IslandDisplayMode.Compact)
+        {
+            var (tw, th) = MeasureTargetSize(IslandDisplayMode.Compact);
+            _widthSpring.Target = tw;
+            _heightSpring.Target = th;
+            EnsureRendering();
             PulseBounce(1.028);
+        }
 
         if (MediaTabTitle is not null && MediaTabSubtitle is not null && MediaTabPlayGlyph is not null)
         {
-            if (s.ActiveMedia is { IsPlaying: true } activeMedia && !string.IsNullOrWhiteSpace(activeMedia.Title))
+            var m = s.ActiveMedia;
+            bool showPhoneBar = m is not null && (m.CanStreamAudioToPc || string.Equals(m.SourceKind, "Phone", StringComparison.OrdinalIgnoreCase));
+            if (MediaPhoneBar is not null)
             {
-                MediaTabTitle.Text = activeMedia.Title;
-                MediaTabSubtitle.Text = string.IsNullOrWhiteSpace(activeMedia.AppName)
-                    ? "Playing now"
-                    : $"Playing via {activeMedia.AppName}";
-                MediaTabPlayGlyph.Text = "\uE769";
+                var prevBar = MediaPhoneBar.Visibility;
+                MediaPhoneBar.Visibility = showPhoneBar ? Visibility.Visible : Visibility.Collapsed;
+                if (prevBar != MediaPhoneBar.Visibility && _mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Media)
+                    ReconcileExpandedImmediate();
+            }
+            if (MediaSrcAutoBtn is not null && MediaSrcPcBtn is not null && MediaSrcPhoneBtn is not null && m is not null)
+            {
+                _syncingMediaSrc = true;
+                try
+                {
+                    var sel = (m.SelectedSource ?? "auto").ToLowerInvariant();
+                    MediaSrcAutoBtn.IsChecked = sel == "auto";
+                    MediaSrcPcBtn.IsChecked = sel == "pc";
+                    MediaSrcPhoneBtn.IsChecked = sel == "phone";
+                }
+                finally { _syncingMediaSrc = false; }
+            }
+            if (MediaPhoneAudioBtn is not null && m is not null)
+            {
+                MediaPhoneAudioBtn.Visibility = m.CanStreamAudioToPc ? Visibility.Visible : Visibility.Collapsed;
+                MediaPhoneAudioBtn.Content = m.IsStreamingAudioToPc ? "Streaming on PC" : "Phone Audio";
+                MediaPhoneAudioBtn.Style = (Style)FindResource(m.IsStreamingAudioToPc ? "SuccessPill" : "PillBtn");
+            }
+            if (MediaTabArtGlyph is not null)
+            {
+                bool isPhone = m is not null && string.Equals(m.SourceKind, "Phone", StringComparison.OrdinalIgnoreCase);
+                MediaTabArtGlyph.Text = isPhone ? "\uE8EA" : "\uE8D6";
+            }
+
+            if (m is not null && (!string.IsNullOrWhiteSpace(m.Title) || m.IsPlaying))
+            {
+                bool hasTitle = !string.IsNullOrWhiteSpace(m.Title);
+                MediaTabTitle.Text = hasTitle
+                    ? m.Title
+                    : (!string.IsNullOrWhiteSpace(m.AppName)
+                        ? m.AppName
+                        : (string.IsNullOrWhiteSpace(m.DeviceName) ? "Phone Media" : m.DeviceName));
+                var parts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(m.Artist)) parts.Add(m.Artist);
+                if (hasTitle && !string.IsNullOrWhiteSpace(m.AppName)) parts.Add(m.AppName);
+                if (!string.IsNullOrWhiteSpace(m.DeviceName)) parts.Add(hasTitle ? m.DeviceName : $"{(m.IsPlaying ? "Playing" : "Paused")} on {m.DeviceName}");
+                MediaTabSubtitle.Text = parts.Count > 0
+                    ? string.Join(" · ", parts)
+                    : (m.IsPlaying ? "Playing now" : "Paused on phone");
+                var playGlyph = m.IsPlaying ? "\uE769" : "\uE768";
+                MediaTabPlayGlyph.Text = playGlyph;
+                if (MediaBottomPlayBtn is not null) MediaBottomPlayBtn.Tag = playGlyph;
             }
             else
             {
                 MediaTabTitle.Text = "Nothing playing";
-                MediaTabSubtitle.Text = "Play music or video in any player";
+                MediaTabSubtitle.Text = m is { CanStreamAudioToPc: true }
+                    ? "Play on phone or tap Phone Audio for PC speakers"
+                    : "Play music or video on PC or connected phone";
                 MediaTabPlayGlyph.Text = "\uE768";
+                if (MediaBottomPlayBtn is not null) MediaBottomPlayBtn.Tag = "\uE768";
             }
         }
 
@@ -955,6 +1395,8 @@ public partial class DynamicIslandWindow : Window
             _offerDoneTimer = null;
             _completedOfferDismissedId = null;
         }
+        UpdateCallUi(s.ActiveCall);
+        UpdateBluetoothUi(s.Bluetooth);
     }
 
     void ApplyToolboxSnapshot(IslandStatusSnapshot s)
@@ -1080,6 +1522,26 @@ public partial class DynamicIslandWindow : Window
                         ReconcileExpandedImmediate();
                 }
 
+                var plugins = tb.Plugins ?? [];
+                IslandPluginsEmptyText.Visibility = plugins.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                var pluginsKey = string.Join("|", plugins.Select(p => $"{p.Id}:{p.Enabled}:{p.State}:{p.PeerCount}:{p.Error}"));
+                if (pluginsKey != _pluginsKey)
+                {
+                    _pluginsKey = pluginsKey;
+                    IslandPluginsPanel.Children.Clear();
+                    for (int idx = 0; idx < plugins.Count; idx++)
+                        IslandPluginsPanel.Children.Add(BuildPluginRow(plugins[idx], isLast: idx == plugins.Count - 1));
+                    if (_mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Tools)
+                        ReconcileExpandedImmediate();
+                }
+
+                if (IslandRepairStatusText is not null)
+                {
+                    IslandRepairStatusText.Text = !string.IsNullOrWhiteSpace(tb.RepairStatusText)
+                        ? tb.RepairStatusText
+                        : "Restart Bluetooth, Wi-Fi, or all services live";
+                }
+
                 if (tb.IsServiceRepairing)
                 {
                     IslandServiceBtn.Content = "Working…";
@@ -1109,6 +1571,119 @@ public partial class DynamicIslandWindow : Window
         {
             _syncingToolsUi = false;
         }
+    }
+
+    UIElement BuildPluginRow(IslandPluginItem plugin, bool isLast = false)
+    {
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(10, 7, 10, 7),
+            Margin = new Thickness(0, 0, 0, isLast ? 0 : 5),
+            BorderThickness = new Thickness(1),
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "NotchSurface");
+        card.SetResourceReference(Border.BorderBrushProperty, "NotchTileStroke");
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var dot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 7,
+            Height = 7,
+            Margin = new Thickness(0, 0, 9, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        string dotRes = plugin.State switch
+        {
+            "Running" => "NotchSuccess",
+            "Error" => "NotchDanger",
+            "Starting" => "NotchAccent",
+            _ => "NotchTextMuted"
+        };
+        dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotRes);
+        Grid.SetColumn(dot, 0);
+        grid.Children.Add(dot);
+
+        var info = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        var titleTxt = new TextBlock
+        {
+            Text = $"{plugin.Name} · v{plugin.Version}",
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        titleTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchText");
+
+        var brandsText = plugin.Brands.Count > 0 ? string.Join(" · ", plugin.Brands.Take(4)) : plugin.Category;
+        var stateLine = !string.IsNullOrWhiteSpace(plugin.Error)
+            ? $"Error: {plugin.Error}"
+            : $"{plugin.State}" + (plugin.PeerCount > 0 ? $" · {plugin.PeerCount} device{(plugin.PeerCount == 1 ? "" : "s")}" : "") + $" · {brandsText}";
+        var subTxt = new TextBlock
+        {
+            Text = stateLine,
+            FontSize = 9.5,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        subTxt.SetResourceReference(TextBlock.ForegroundProperty,
+            !string.IsNullOrWhiteSpace(plugin.Error) ? "NotchDanger" : "NotchTextSub");
+
+        info.Children.Add(titleTxt);
+        info.Children.Add(subTxt);
+        Grid.SetColumn(info, 1);
+        grid.Children.Add(info);
+
+        var right = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        if (!plugin.IsBuiltIn)
+        {
+            var rm = new Button
+            {
+                Style = (Style)FindResource("DangerPill"),
+                Content = "Remove",
+                Padding = new Thickness(8, 3, 8, 3),
+                FontSize = 9.5,
+                Margin = new Thickness(0, 0, 6, 0),
+            };
+            rm.Click += (_, ev) =>
+            {
+                ev.Handled = true;
+                PulseBounce(1.02);
+                _callbacks.UninstallPlugin?.Invoke(plugin.Id);
+            };
+            right.Children.Add(rm);
+        }
+
+        var sw = new CheckBox
+        {
+            Style = (Style)FindResource("AppleSwitch"),
+            IsChecked = plugin.Enabled,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        sw.Click += (_, ev) =>
+        {
+            ev.Handled = true;
+            _callbacks.TogglePluginEnabled?.Invoke(plugin.Id, sw.IsChecked == true);
+            PulseBounce(1.02);
+        };
+        right.Children.Add(sw);
+        Grid.SetColumn(right, 2);
+        grid.Children.Add(right);
+
+        card.Child = grid;
+        return card;
     }
 
     UIElement BuildClipboardRow(IslandClipboardEntry entry, bool isLast = false)
@@ -1935,6 +2510,10 @@ public partial class DynamicIslandWindow : Window
         if (_snapshot?.ActiveOffer is { } offer && offer.Id != _completedOfferDismissedId &&
             (offer.IsPendingDecision || offer.IsActive || offer.IsCompleted))
             return IslandDisplayMode.IncomingOffer;
+        if (_snapshot?.ActiveCall is not null && !_userExpanded)
+            return IslandDisplayMode.PhoneCall;
+        if (_otpNoticeActive && !_userExpanded)
+            return IslandDisplayMode.OtpAlert;
         if (_userExpanded) return IslandDisplayMode.Expanded;
         if (_snapshot?.SendActive == true) return IslandDisplayMode.OutgoingTransfer;
         if (_clipboardNotice is not null) return IslandDisplayMode.ClipboardNotice;
@@ -1950,6 +2529,8 @@ public partial class DynamicIslandWindow : Window
         PanelSending.Visibility = mode == IslandDisplayMode.OutgoingTransfer ? Visibility.Visible : Visibility.Collapsed;
         PanelClipboard.Visibility = mode == IslandDisplayMode.ClipboardNotice ? Visibility.Visible : Visibility.Collapsed;
         PanelDrop.Visibility = mode == IslandDisplayMode.DropTarget ? Visibility.Visible : Visibility.Collapsed;
+        PanelPhoneCall.Visibility = mode == IslandDisplayMode.PhoneCall ? Visibility.Visible : Visibility.Collapsed;
+        PanelOtp.Visibility = mode == IslandDisplayMode.OtpAlert ? Visibility.Visible : Visibility.Collapsed;
         PanelExpanded.Visibility = mode == IslandDisplayMode.Expanded ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -1961,6 +2542,8 @@ public partial class DynamicIslandWindow : Window
         IslandDisplayMode.ClipboardNotice => (416, 72),
         IslandDisplayMode.DropTarget => (420, 114),
         IslandDisplayMode.IncomingOffer => (444, OfferProgressBar.Visibility == Visibility.Visible ? 134 : 114),
+        IslandDisplayMode.PhoneCall => (444, 96),
+        IslandDisplayMode.OtpAlert => (368, 66),
         IslandDisplayMode.Expanded => MeasureExpandedSize(),
         _ => MeasureCompactSize(),
     };
@@ -2092,7 +2675,7 @@ public partial class DynamicIslandWindow : Window
 
     (double Width, double Height) MeasureExpandedSize()
     {
-        const double expandedWidth = 548;
+        const double expandedWidth = 580;
         TabContentHost.InvalidateMeasure();
         PanelExpanded.InvalidateMeasure();
         PanelExpanded.UpdateLayout();
@@ -2737,6 +3320,15 @@ public partial class DynamicIslandWindow : Window
             return;
         if (_mode == IslandDisplayMode.Compact)
         {
+            if (_compactServiceNotice is not null && _pendingNotchBannerItem is { } pendingNotif)
+            {
+                _compactServiceNotice = null;
+                _serviceBannerTimer?.Stop();
+                _pendingNotchBannerItem = null;
+                DismissExpandedBluetoothNotifBanner();
+                OpenBluetoothDetail(pendingNotif, expandToBtTab: true);
+                return;
+            }
             _userExpanded = true;
             if (!_headless) _expandFgHwnd = IslandNative.GetForegroundWindow();
             ReconcileMode(pulseOnChange: true);
@@ -2825,12 +3417,18 @@ public partial class DynamicIslandWindow : Window
     {
         if (!IsInitialized || _syncingTabUi) return;
         var tab = sender == HubTabWifi ? IslandHubTab.Wifi
+            : sender == HubTabBluetooth ? IslandHubTab.Bluetooth
             : sender == HubTabClipboard ? IslandHubTab.Clipboard
             : sender == HubTabMedia ? IslandHubTab.Media
             : sender == HubTabMirror ? IslandHubTab.Mirror
             : sender == HubTabTools ? IslandHubTab.Tools
             : IslandHubTab.Drop;
         SelectHubTab(tab);
+        if (tab == IslandHubTab.Bluetooth)
+        {
+            if (BtSubMessagesBtn.IsChecked == true) _callbacks.AcknowledgeUnreadMessages?.Invoke();
+            if (BtSubRecentsBtn.IsChecked == true) _callbacks.AcknowledgeMissedCalls?.Invoke();
+        }
         SetRadarPulseAnimation(tab == IslandHubTab.Drop && _snapshot?.Peers.Count == 0 && _userExpanded);
         PulseBounce(1.02);
     }
@@ -3134,6 +3732,21 @@ public partial class DynamicIslandWindow : Window
     void VolMute_Click(object sender, RoutedEventArgs e) { e.Handled = true; PulseBounce(1.02); _callbacks.SendMediaCommand?.Invoke("mute"); }
     void VolUp_Click(object sender, RoutedEventArgs e) { e.Handled = true; PulseBounce(1.02); _callbacks.SendMediaCommand?.Invoke("volup"); }
 
+    void MediaSrc_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || _syncingMediaSrc) return;
+        var src = sender == MediaSrcPcBtn ? "pc" : (sender == MediaSrcPhoneBtn ? "phone" : "auto");
+        PulseBounce(1.02);
+        _callbacks.SelectMediaSource?.Invoke(src);
+    }
+
+    void MediaPhoneAudio_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        bool currentlyStreaming = _snapshot?.ActiveMedia?.IsStreamingAudioToPc ?? false;
+        _callbacks.TogglePhoneAudioToPc?.Invoke(!currentlyStreaming);
+    }
+
     void IslandClockFmt_Click(object sender, RoutedEventArgs e)
     {
         if (!IsInitialized || _syncingToolsUi) return;
@@ -3167,11 +3780,1202 @@ public partial class DynamicIslandWindow : Window
         PulseBounce(1.02);
     }
 
+    void IslandPluginInstall_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        _callbacks.InstallPlugin?.Invoke();
+    }
+
+    void UpdateCallUi(IslandCallItem? call)
+    {
+        if (call is null)
+        {
+            SetCallAnimations(ringing: false, active: false);
+            return;
+        }
+        bool isIncoming = string.Equals(call.State, "Incoming", StringComparison.OrdinalIgnoreCase);
+        bool isOutgoing = string.Equals(call.State, "Outgoing", StringComparison.OrdinalIgnoreCase);
+        bool isActive = string.Equals(call.State, "Active", StringComparison.OrdinalIgnoreCase);
+
+        CallCallerText.Text = string.IsNullOrWhiteSpace(call.CallerName) ? "Mobile Call" : call.CallerName;
+        var numPart = !string.IsNullOrWhiteSpace(call.PhoneNumber) && !string.Equals(call.PhoneNumber, call.CallerName, StringComparison.OrdinalIgnoreCase)
+            ? $" · {call.PhoneNumber}" : "";
+        CallStatusText.Text = isIncoming
+            ? $"Incoming Bluetooth Call{numPart} · {call.DeviceName}"
+            : isOutgoing
+                ? $"Calling via {call.DeviceName}{numPart}..."
+                : $"On Call · {call.DurationText} · {call.DeviceName}" + (call.Muted ? " (Muted)" : "");
+
+        CallAnswerBtn.Visibility = isIncoming ? Visibility.Visible : Visibility.Collapsed;
+        CallMuteBtn.Visibility = (isActive || isOutgoing) ? Visibility.Visible : Visibility.Collapsed;
+        CallMuteBtn.Content = call.Muted ? "Unmute" : "Mute";
+        CallHangupBtn.Content = isIncoming ? "Decline" : "End";
+        CallWavePanel.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+
+        SetCallAnimations(ringing: isIncoming || isOutgoing, active: isActive);
+    }
+
+    void SetCallAnimations(bool ringing, bool active)
+    {
+        if (_headless || CallRing1Scale is null) return;
+        if (ringing && !_callRingAnim)
+        {
+            _callRingAnim = true;
+            var ease = new SineEase { EasingMode = EasingMode.EaseOut };
+            void StartRing(Ellipse ring, ScaleTransform scale, int delayMs)
+            {
+                ring.BeginAnimation(OpacityProperty, new DoubleAnimation(0.75, 0.0, TimeSpan.FromMilliseconds(1150))
+                {
+                    BeginTime = TimeSpan.FromMilliseconds(delayMs),
+                    RepeatBehavior = RepeatBehavior.Forever,
+                    EasingFunction = ease
+                });
+                var sa = new DoubleAnimation(0.78, 1.38, TimeSpan.FromMilliseconds(1150))
+                {
+                    BeginTime = TimeSpan.FromMilliseconds(delayMs),
+                    RepeatBehavior = RepeatBehavior.Forever,
+                    EasingFunction = ease
+                };
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty, sa);
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty, sa);
+            }
+            StartRing(CallRing1, CallRing1Scale, 0);
+            StartRing(CallRing2, CallRing2Scale, 420);
+        }
+        else if (!ringing && _callRingAnim)
+        {
+            _callRingAnim = false;
+            CallRing1.BeginAnimation(OpacityProperty, null); CallRing1.Opacity = 0;
+            CallRing2.BeginAnimation(OpacityProperty, null); CallRing2.Opacity = 0;
+            CallRing1Scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            CallRing1Scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            CallRing2Scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            CallRing2Scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        }
+
+        if (active && !_callWaveAnim)
+        {
+            _callWaveAnim = true;
+            void StartBar(ScaleTransform bar, double from, double to, int ms, int delayMs)
+            {
+                bar.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(ms))
+                {
+                    BeginTime = TimeSpan.FromMilliseconds(delayMs),
+                    AutoReverse = true,
+                    RepeatBehavior = RepeatBehavior.Forever,
+                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+                });
+            }
+            StartBar(CallWave1, 0.35, 1.0, 320, 0);
+            StartBar(CallWave2, 0.45, 1.0, 270, 90);
+            StartBar(CallWave3, 0.30, 0.95, 340, 170);
+            StartBar(CallWave4, 0.40, 0.90, 290, 230);
+        }
+        else if (!active && _callWaveAnim)
+        {
+            _callWaveAnim = false;
+            CallWave1.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            CallWave2.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            CallWave3.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            CallWave4.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        }
+    }
+
+    void CallAnswer_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.03);
+        _callbacks.AnswerPhoneCall?.Invoke();
+    }
+
+    void CallMute_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        _callbacks.TogglePhoneCallMute?.Invoke();
+    }
+
+    void CallHangup_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        _callbacks.HangupPhoneCall?.Invoke();
+    }
+
+    static (string FgKey, string BgKey) GetBatteryColorKeys(int? percent) => percent switch
+    {
+        int p when p < 20 => ("NotchDanger", "NotchDangerSubtle"),
+        int p when p > 80 => ("NotchAccent", "NotchAccentSubtle"),
+        _ => ("NotchSuccess", "NotchSuccessSubtle"),
+    };
+
+    void UpdateBluetoothUi(IslandBluetoothSnapshot? bt)
+    {
+        if (bt is null) return;
+        BtStatusText.Text = string.IsNullOrWhiteSpace(bt.StatusText)
+            ? "Ready"
+            : bt.StatusText;
+        BtScanBtn.Content = bt.IsScanning ? "Stop" : "Scan";
+        BtScanBtn.IsEnabled = true;
+
+        var devs = (bt.Devices ?? []).Where(d => d.Connected).ToList();
+        bool hasConnected = devs.Count > 0;
+        if (bt.Pairing is { Stage: "Succeeded" }) _btShowNearby = false;
+        UpdateBluetoothPairingCard(bt.Pairing);
+
+        bool showNearby = !hasConnected || _btShowNearby;
+        BtSettingsBtn.Visibility = hasConnected ? Visibility.Visible : Visibility.Collapsed;
+        BtSettingsBtn.Content = _btShowNearby ? "Hide Scan" : "Pair New";
+        BtNearbyCard.Visibility = showNearby ? Visibility.Visible : Visibility.Collapsed;
+        BtDashboardPanel.Visibility = hasConnected ? Visibility.Visible : Visibility.Collapsed;
+
+        if (showNearby)
+        {
+            var nearby = bt.NearbyDevices ?? [];
+            BtNearbyEmptyText.Visibility = nearby.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            BtNearbyScroll.Visibility = nearby.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            var nKey = string.Join("|", nearby.Select(n => $"{n.Id}:{n.SignalDbm}:{n.IsPaired}:{n.BluetoothAddress}"));
+            if (nKey != _btNearbyKey)
+            {
+                _btNearbyKey = nKey;
+                BtNearbyPanel.Children.Clear();
+                for (int i = 0; i < nearby.Count; i++)
+                    BtNearbyPanel.Children.Add(BuildBluetoothNearbyRow(nearby[i], isLast: i == nearby.Count - 1));
+                if (_mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Bluetooth)
+                    ReconcileExpandedImmediate();
+            }
+        }
+        if (!hasConnected)
+        {
+            SetSyncButtonLoading(BtSyncContactsBtn, BtSyncContactsSpin, BtSyncContactsLabel, false, ref _syncContactsSpinning);
+            SetSyncButtonLoading(BtSyncRecentsBtn, BtSyncRecentsSpin, BtSyncRecentsLabel, false, ref _syncRecentsSpinning);
+            SetSyncButtonLoading(BtSyncMessagesBtn, BtSyncMessagesSpin, BtSyncMessagesLabel, false, ref _syncMessagesSpinning);
+            return;
+        }
+
+        if (_selectedBtDeviceId is null || devs.All(d => !string.Equals(d.Id, _selectedBtDeviceId, StringComparison.Ordinal)))
+            _selectedBtDeviceId = devs[0].Id;
+
+        var active = devs.FirstOrDefault(d => string.Equals(d.Id, _selectedBtDeviceId, StringComparison.Ordinal)) ?? devs[0];
+
+        var dKey = string.Join("|", devs.Select(d => $"{d.Id}:{d.BatteryPercent}:{d.SupportsCalls}:{d.IsCharging}:{d.ChargeDelta}")) + $"::{active.Id}";
+        if (dKey != _btDevicesKey)
+        {
+            _btDevicesKey = dKey;
+            BtDeviceSelectorPanel.Children.Clear();
+            BtDeviceSelectorPanel.Visibility = devs.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            if (devs.Count > 1)
+            {
+                foreach (var dev in devs)
+                {
+                    bool isSel = string.Equals(dev.Id, active.Id, StringComparison.Ordinal);
+                    var chip = new Button
+                    {
+                        Style = (Style)FindResource(isSel ? "SuccessPill" : "PillBtn"),
+                        Content = dev.BatteryPercent is int b ? $"{dev.Name} · {b}%" : dev.Name,
+                        Padding = new Thickness(9, 4, 9, 4),
+                        FontSize = 10,
+                        Margin = new Thickness(0, 0, 5, 4),
+                    };
+                    chip.Click += (_, ev) =>
+                    {
+                        ev.Handled = true;
+                        _selectedBtDeviceId = dev.Id;
+                        _btDevicesKey = null;
+                        if (_snapshot?.Bluetooth is not null) UpdateBluetoothUi(_snapshot.Bluetooth);
+                    };
+                    BtDeviceSelectorPanel.Children.Add(chip);
+                }
+            }
+
+            BtDashDeviceGlyph.Text = active.Kind switch
+            {
+                "Phone" => "\uE8EA",
+                "Audio" => "\uE7F6",
+                _ => "\uE702"
+            };
+            BtDashNameText.Text = active.Name;
+            BtDashSubText.Text = $"{active.Kind}" + (active.SupportsCalls ? " · Calling Ready" : "") + (active.IsCharging ? " · Charging" : " · Connected");
+
+            var (fgKey, bgKey) = active.IsCharging ? ("NotchSuccess", "NotchSuccessSubtle") : GetBatteryColorKeys(active.BatteryPercent);
+            BtDashDeviceBadge.SetResourceReference(Border.BackgroundProperty, bgKey);
+            BtDashDeviceGlyph.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+            BtDashSubText.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+
+            if (active.BatteryPercent is int bat)
+            {
+                BtDashBatteryBadge.Visibility = Visibility.Visible;
+                BtDashBatteryBadge.SetResourceReference(Border.BackgroundProperty, bgKey);
+                BtDashBatteryIcon.Text = active.IsCharging ? "\uE945" : "\uE83F";
+                BtDashBatteryIcon.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+                BtDashBatteryText.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+                BtDashBatteryText.Text = $"{bat}%";
+            }
+            else
+            {
+                BtDashBatteryBadge.Visibility = Visibility.Collapsed;
+            }
+
+            if (_mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Bluetooth)
+                ReconcileExpandedImmediate();
+        }
+
+        UpdateBluetoothContactsList(bt, active.Name);
+        UpdateBluetoothRecentsList(bt);
+        UpdateBluetoothMessagesList(bt);
+        UpdateBluetoothNotificationsList(bt);
+    }
+
+    void UpdateBluetoothRecentsList(IslandBluetoothSnapshot bt)
+    {
+        SetSyncButtonLoading(BtSyncRecentsBtn, BtSyncRecentsSpin, BtSyncRecentsLabel, bt.IsSyncingRecents, ref _syncRecentsSpinning);
+        var recents = (bt.Recents ?? []).Take(50).ToList();
+        int missedTotal = recents.Count(r => string.Equals(r.CallType, "Missed", StringComparison.OrdinalIgnoreCase));
+        var baseStatus = !string.IsNullOrWhiteSpace(bt.RecentsStatus)
+            ? bt.RecentsStatus
+            : "Phone call history over Bluetooth";
+        BtRecentsStatusText.Text = missedTotal > 0 && !baseStatus.Contains("missed", StringComparison.OrdinalIgnoreCase)
+            ? $"{baseStatus} · {missedTotal} missed"
+            : baseStatus;
+        BtRecentsRepairBtn.Visibility = recents.Count == 0 && bt.ContactsSyncFailed ? Visibility.Visible : Visibility.Collapsed;
+        BtRecentsEmptyText.Visibility = recents.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        BtRecentsScroll.Visibility = recents.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var rKey = string.Join("|", recents.Select(r => $"{r.Name}:{r.Phone}:{r.CallType}:{r.TimestampText}")) + $"::{bt.RecentsStatus}";
+        if (rKey == _btRecentsKey) return;
+        _btRecentsKey = rKey;
+        BtRecentsPanel.Children.Clear();
+        for (int i = 0; i < recents.Count; i++)
+            BtRecentsPanel.Children.Add(BuildBluetoothRecentRow(recents[i], isLast: i == recents.Count - 1));
+        if (_mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Bluetooth)
+            ReconcileExpandedImmediate();
+    }
+
+    void UpdateBluetoothContactsList(IslandBluetoothSnapshot bt, string deviceName)
+    {
+        SetSyncButtonLoading(BtSyncContactsBtn, BtSyncContactsSpin, BtSyncContactsLabel, bt.IsSyncingContacts, ref _syncContactsSpinning);
+        BtContactsStatusText.Text = !string.IsNullOrWhiteSpace(bt.ContactsStatus)
+            ? bt.ContactsStatus
+            : "Tap Call on any contact or dial a number";
+        BtContactsRepairBtn.Visibility = bt.ContactsSyncFailed ? Visibility.Visible : Visibility.Collapsed;
+
+        var filter = BtContactSearchBox.Text?.Trim() ?? "";
+        var contacts = (bt.Contacts ?? [])
+            .Where(c => string.IsNullOrEmpty(filter) ||
+                        c.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                        c.Phone.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            .Take(40)
+            .ToList();
+
+        BtContactsEmptyText.Visibility = contacts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        BtContactsScroll.Visibility = contacts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var cKey = filter + "::" + string.Join("|", contacts.Select(c => $"{c.Name}:{c.Phone}:{c.Source}")) + $"::{deviceName}:{bt.ContactsSyncFailed}";
+        if (cKey == _btContactsKey) return;
+        _btContactsKey = cKey;
+        BtContactsPanel.Children.Clear();
+        for (int i = 0; i < contacts.Count; i++)
+            BtContactsPanel.Children.Add(BuildBluetoothContactRow(contacts[i], isLast: i == contacts.Count - 1));
+        if (_mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Bluetooth)
+            ReconcileExpandedImmediate();
+    }
+
+    void UpdateBluetoothMessagesList(IslandBluetoothSnapshot bt)
+    {
+        SetSyncButtonLoading(BtSyncMessagesBtn, BtSyncMessagesSpin, BtSyncMessagesLabel, bt.IsSyncingMessages, ref _syncMessagesSpinning);
+        BtMessagesStatusText.Text = !string.IsNullOrWhiteSpace(bt.MessagesStatus)
+            ? bt.MessagesStatus
+            : "Instant phone messages & SMS";
+        BtMsgsRepairBtn.Visibility = bt.MessagesPermissionNeeded ? Visibility.Visible : Visibility.Collapsed;
+
+        var msgs = (bt.Messages ?? []).Take(25).ToList();
+        BtMessagesEmptyText.Visibility = msgs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        BtMessagesScroll.Visibility = msgs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var mKey = string.Join("|", msgs.Select(m => $"{m.Id}:{m.Body}:{m.IsOutgoing}:{m.IsUnread}")) + $"::{bt.MessagesPermissionNeeded}";
+        if (mKey == _btMessagesKey) return;
+        _btMessagesKey = mKey;
+        BtMessagesPanel.Children.Clear();
+        for (int i = 0; i < msgs.Count; i++)
+            BtMessagesPanel.Children.Add(BuildBluetoothMessageRow(msgs[i], isLast: i == msgs.Count - 1));
+        if (_mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Bluetooth)
+            ReconcileExpandedImmediate();
+    }
+
+    void UpdateBluetoothNotificationsList(IslandBluetoothSnapshot bt)
+    {
+        var notifs = (bt.Notifications ?? []).Take(4).ToList();
+        BtNotifsEmptyText.Visibility = notifs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        BtNotifClearBtn.Visibility = notifs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var nKey = string.Join("|", notifs.Select(n => $"{n.Uid}:{n.Title}:{n.Message}"));
+        if (nKey == _btNotifsKey) return;
+        _btNotifsKey = nKey;
+        BtNotifsPanel.Children.Clear();
+        for (int i = 0; i < notifs.Count; i++)
+            BtNotifsPanel.Children.Add(BuildBluetoothNotificationRow(notifs[i], isLast: i == notifs.Count - 1));
+        if (_mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Bluetooth)
+            ReconcileExpandedImmediate();
+    }
+
+    UIElement BuildBluetoothMessageRow(IslandBluetoothMessageItem m, bool isLast)
+    {
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(9, 6, 9, 6),
+            Margin = new Thickness(0, 0, 0, isLast ? 0 : 4),
+            BorderThickness = new Thickness(1),
+            Cursor = Cursors.Hand,
+            ToolTip = "Click to open full message",
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "NotchSurface");
+        card.SetResourceReference(Border.BorderBrushProperty, m.IsUnread && !m.IsOutgoing ? "NotchAccent" : "NotchTileStroke");
+        card.MouseLeftButtonUp += (_, ev) =>
+        {
+            ev.Handled = true;
+            PulseBounce(1.015);
+            if (m.IsUnread)
+                _callbacks.AcknowledgeUnreadMessages?.Invoke();
+            OpenBluetoothDetail(new BtDetailItem(
+                Sender: m.Sender,
+                TargetRecipient: m.IsOutgoing ? m.Recipient : m.Sender,
+                Body: m.Body,
+                Meta: $"{m.SourceApp} · {m.TimestampText}",
+                IsMessage: true,
+                IsOutgoing: m.IsOutgoing));
+        };
+
+        var stack = new StackPanel();
+        var top = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
+        var timeTxt = new TextBlock { Text = $"{m.SourceApp} · {m.TimestampText} · Open ›", FontSize = 9.5 };
+        timeTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchTextMuted");
+        DockPanel.SetDock(timeTxt, Dock.Right);
+        top.Children.Add(timeTxt);
+
+        var senderWrap = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (m.IsUnread && !m.IsOutgoing)
+        {
+            var dot = new Ellipse { Width = 6, Height = 6, Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
+            dot.SetResourceReference(Shape.FillProperty, "NotchAccent");
+            senderWrap.Children.Add(dot);
+        }
+        var who = m.IsOutgoing ? $"To {m.Recipient}" : m.Sender;
+        var senderTxt = new TextBlock { Text = who, FontSize = 11, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+        senderTxt.SetResourceReference(TextBlock.ForegroundProperty, m.IsOutgoing || m.IsUnread ? "NotchAccent" : "NotchText");
+        senderWrap.Children.Add(senderTxt);
+        top.Children.Add(senderWrap);
+        stack.Children.Add(top);
+
+        var bodyTxt = new TextBlock
+        {
+            Text = m.Body,
+            FontSize = 10.5,
+            TextWrapping = TextWrapping.Wrap,
+            MaxHeight = 36,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        bodyTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchTextSub");
+        stack.Children.Add(bodyTxt);
+
+        card.Child = stack;
+        return card;
+    }
+
+    UIElement BuildBluetoothNotificationRow(IslandBluetoothNotificationItem n, bool isLast)
+    {
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(9, 6, 9, 6),
+            Margin = new Thickness(0, 0, 0, isLast ? 0 : 4),
+            BorderThickness = new Thickness(1),
+            Cursor = Cursors.Hand,
+            ToolTip = "Click to read full notification",
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "NotchSurface");
+        card.SetResourceReference(Border.BorderBrushProperty, "NotchTileStroke");
+        card.MouseLeftButtonUp += (_, ev) =>
+        {
+            ev.Handled = true;
+            PulseBounce(1.015);
+            OpenBluetoothDetail(new BtDetailItem(
+                Sender: string.IsNullOrWhiteSpace(n.Title) ? n.AppName : n.Title,
+                TargetRecipient: n.Title,
+                Body: string.IsNullOrWhiteSpace(n.Message) ? n.Title : n.Message,
+                Meta: $"{n.AppName} · {n.TimestampText}",
+                IsMessage: n.IsMessage,
+                IsOutgoing: false));
+        };
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var stack = new StackPanel { Margin = new Thickness(0, 0, 6, 0) };
+        var head = new TextBlock
+        {
+            Text = $"{n.AppName} · {n.Title} ({n.TimestampText})",
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        head.SetResourceReference(TextBlock.ForegroundProperty, "NotchText");
+        stack.Children.Add(head);
+
+        if (!string.IsNullOrWhiteSpace(n.Message))
+        {
+            var body = new TextBlock
+            {
+                Text = n.Message,
+                FontSize = 10,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = TextWrapping.NoWrap,
+            };
+            body.SetResourceReference(TextBlock.ForegroundProperty, "NotchTextSub");
+            stack.Children.Add(body);
+        }
+        Grid.SetColumn(stack, 0);
+        grid.Children.Add(stack);
+
+        var clearBtn = new Button
+        {
+            Style = (Style)FindResource("PillBtn"),
+            Content = "×",
+            Padding = new Thickness(7, 2, 7, 2),
+            FontSize = 10.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "Dismiss notification",
+        };
+        clearBtn.Click += (_, ev) =>
+        {
+            ev.Handled = true;
+            _callbacks.DismissBluetoothNotification?.Invoke(n.Uid);
+        };
+        Grid.SetColumn(clearBtn, 1);
+        grid.Children.Add(clearBtn);
+
+        card.Child = grid;
+        return card;
+    }
+
+    UIElement BuildBluetoothNearbyRow(IslandBluetoothNearbyItem item, bool isLast)
+    {
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(10, 7, 10, 7),
+            Margin = new Thickness(0, 0, 0, isLast ? 0 : 5),
+            BorderThickness = new Thickness(1),
+            Cursor = Cursors.Hand,
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "NotchSurface");
+        card.SetResourceReference(Border.BorderBrushProperty, "NotchTileStroke");
+        card.MouseLeftButtonUp += (_, ev) =>
+        {
+            ev.Handled = true;
+            PulseBounce(1.02);
+            _callbacks.PairOrConnectBluetoothDevice?.Invoke(item);
+        };
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        string glyph = item.Kind switch
+        {
+            "Phone" => "\uE8EA",
+            "Audio" => "\uE7F6",
+            _ => "\uE702"
+        };
+        var badge = new Border
+        {
+            Width = 26,
+            Height = 26,
+            CornerRadius = new CornerRadius(13),
+            Margin = new Thickness(0, 0, 9, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        badge.SetResourceReference(Border.BackgroundProperty, "NotchChipBg");
+        var icon = new TextBlock
+        {
+            Text = glyph,
+            FontFamily = (FontFamily)FindResource("IconFont"),
+            FontSize = 11.5,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        icon.SetResourceReference(TextBlock.ForegroundProperty, "NotchTextSub");
+        badge.Child = icon;
+        Grid.SetColumn(badge, 0);
+        grid.Children.Add(badge);
+
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var nameTxt = new TextBlock
+        {
+            Text = item.Name,
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        nameTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchText");
+        var subTxt = new TextBlock
+        {
+            Text = item.IsPaired ? $"{item.Kind} · Paired · Live ({item.SignalDbm} dBm)" : $"{item.Kind} · Live ({item.SignalDbm} dBm)",
+            FontSize = 9.5,
+        };
+        subTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchTextMuted");
+        info.Children.Add(nameTxt);
+        info.Children.Add(subTxt);
+        Grid.SetColumn(info, 1);
+        grid.Children.Add(info);
+
+        var actionChip = new TextBlock
+        {
+            Text = item.IsPaired ? "Connect" : "Pair",
+            FontSize = 10,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 2, 0),
+        };
+        actionChip.SetResourceReference(TextBlock.ForegroundProperty, item.IsPaired ? "NotchSuccess" : "NotchAccent");
+        Grid.SetColumn(actionChip, 2);
+        grid.Children.Add(actionChip);
+
+        card.Child = grid;
+        return card;
+    }
+
+    UIElement BuildBluetoothContactRow(IslandBluetoothContactItem contact, bool isLast)
+    {
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(9, 6, 9, 6),
+            Margin = new Thickness(0, 0, 0, isLast ? 0 : 4),
+            BorderThickness = new Thickness(1),
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "NotchSurface");
+        card.SetResourceReference(Border.BorderBrushProperty, "NotchTileStroke");
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var avatar = new Border
+        {
+            Width = 26,
+            Height = 26,
+            CornerRadius = new CornerRadius(13),
+            Margin = new Thickness(0, 0, 9, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        avatar.SetResourceReference(Border.BackgroundProperty, "NotchAccentSubtle");
+        var initials = string.IsNullOrWhiteSpace(contact.Name) ? "?" : contact.Name.Trim()[..1].ToUpperInvariant();
+        var avTxt = new TextBlock
+        {
+            Text = initials,
+            FontSize = 11,
+            FontWeight = FontWeights.Bold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        avTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchAccent");
+        avatar.Child = avTxt;
+        Grid.SetColumn(avatar, 0);
+        grid.Children.Add(avatar);
+
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+        var nameTxt = new TextBlock
+        {
+            Text = contact.Name,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        nameTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchText");
+        var subTxt = new TextBlock
+        {
+            Text = $"{contact.Phone} · {contact.Source}",
+            FontSize = 9.5,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        subTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchTextMuted");
+        info.Children.Add(nameTxt);
+        info.Children.Add(subTxt);
+        Grid.SetColumn(info, 1);
+        grid.Children.Add(info);
+
+        var btnStrip = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var msgBtn = new Button
+        {
+            Style = (Style)FindResource("PillBtn"),
+            Content = "Message",
+            Padding = new Thickness(9, 3.5, 9, 3.5),
+            FontSize = 10,
+            Margin = new Thickness(0, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = $"Send message to {contact.Name} ({contact.Phone})",
+        };
+        msgBtn.SetResourceReference(Button.BackgroundProperty, "NotchAccentSubtle");
+        msgBtn.SetResourceReference(Button.BorderBrushProperty, "NotchAccent");
+        msgBtn.SetResourceReference(Button.ForegroundProperty, "NotchAccent");
+        msgBtn.Click += (_, ev) =>
+        {
+            ev.Handled = true;
+            PulseBounce(1.02);
+            BtSubMessagesBtn.IsChecked = true;
+            BtMsgToBox.Text = contact.Phone;
+            BtMessagesStatusText.Text = $"Messaging {contact.Name} ({contact.Phone})";
+            ReconcileExpandedImmediate();
+            BtMsgBodyBox.Focus();
+        };
+        var callBtn = new Button
+        {
+            Style = (Style)FindResource("SuccessPill"),
+            Content = "Call",
+            Padding = new Thickness(10, 3.5, 10, 3.5),
+            FontSize = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        callBtn.Click += (_, ev) =>
+        {
+            ev.Handled = true;
+            PulseBounce(1.02);
+            _userExpanded = false;
+            _callbacks.DialPhoneCall?.Invoke(contact.Phone);
+        };
+        btnStrip.Children.Add(msgBtn);
+        btnStrip.Children.Add(callBtn);
+        Grid.SetColumn(btnStrip, 2);
+        grid.Children.Add(btnStrip);
+
+        card.Child = grid;
+        return card;
+    }
+
+    UIElement BuildBluetoothRecentRow(IslandBluetoothRecentCallItem item, bool isLast)
+    {
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(9, 6, 9, 6),
+            Margin = new Thickness(0, 0, 0, isLast ? 0 : 4),
+            BorderThickness = new Thickness(1),
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "NotchSurface");
+        card.SetResourceReference(Border.BorderBrushProperty, "NotchTileStroke");
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var (fgKey, bgKey, glyph) = item.CallType switch
+        {
+            "Missed" => ("NotchDanger", "NotchDangerSubtle", "\uE779"),
+            "Outgoing" => ("NotchAccent", "NotchAccentSubtle", "\uE72A"),
+            _ => ("NotchSuccess", "NotchSuccessSubtle", "\uE717"),
+        };
+
+        var avatar = new Border
+        {
+            Width = 26,
+            Height = 26,
+            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(0, 0, 9, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        avatar.SetResourceReference(Border.BackgroundProperty, bgKey);
+        var avIcon = new TextBlock
+        {
+            Text = glyph,
+            FontFamily = (FontFamily)FindResource("IconFont"),
+            FontSize = 11.5,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        avIcon.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        avatar.Child = avIcon;
+        Grid.SetColumn(avatar, 0);
+        grid.Children.Add(avatar);
+
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+        var nameTxt = new TextBlock
+        {
+            Text = item.Name,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        nameTxt.SetResourceReference(TextBlock.ForegroundProperty, item.CallType == "Missed" ? "NotchDanger" : "NotchText");
+
+        var subParts = new List<string> { item.CallType };
+        if (!string.IsNullOrWhiteSpace(item.TimestampText) && !string.Equals(item.TimestampText, item.CallType, StringComparison.OrdinalIgnoreCase))
+            subParts.Add(item.TimestampText);
+        if (!string.IsNullOrWhiteSpace(item.Phone) && !string.Equals(item.Name, item.Phone, StringComparison.OrdinalIgnoreCase))
+            subParts.Add(item.Phone);
+
+        var subTxt = new TextBlock
+        {
+            Text = string.Join(" · ", subParts),
+            FontSize = 9.5,
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        subTxt.SetResourceReference(TextBlock.ForegroundProperty, "NotchTextMuted");
+        info.Children.Add(nameTxt);
+        info.Children.Add(subTxt);
+        Grid.SetColumn(info, 1);
+        grid.Children.Add(info);
+
+        var btnStrip = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (!string.IsNullOrWhiteSpace(item.Phone))
+        {
+            var msgBtn = new Button
+            {
+                Style = (Style)FindResource("PillBtn"),
+                Content = "Message",
+                Padding = new Thickness(9, 3.5, 9, 3.5),
+                FontSize = 10,
+                Margin = new Thickness(0, 0, 5, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = $"Send message to {item.Name} ({item.Phone})",
+            };
+            msgBtn.SetResourceReference(Button.BackgroundProperty, "NotchAccentSubtle");
+            msgBtn.SetResourceReference(Button.BorderBrushProperty, "NotchAccent");
+            msgBtn.SetResourceReference(Button.ForegroundProperty, "NotchAccent");
+            msgBtn.Click += (_, ev) =>
+            {
+                ev.Handled = true;
+                PulseBounce(1.02);
+                BtSubMessagesBtn.IsChecked = true;
+                BtMsgToBox.Text = item.Phone;
+                BtMessagesStatusText.Text = $"Messaging {item.Name} ({item.Phone})";
+                ReconcileExpandedImmediate();
+                BtMsgBodyBox.Focus();
+            };
+
+            var callBtn = new Button
+            {
+                Style = (Style)FindResource("SuccessPill"),
+                Content = "Call",
+                Padding = new Thickness(10, 3.5, 10, 3.5),
+                FontSize = 10,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            callBtn.Click += (_, ev) =>
+            {
+                ev.Handled = true;
+                PulseBounce(1.02);
+                _userExpanded = false;
+                _callbacks.DialPhoneCall?.Invoke(item.Phone);
+            };
+            btnStrip.Children.Add(msgBtn);
+            btnStrip.Children.Add(callBtn);
+        }
+        Grid.SetColumn(btnStrip, 2);
+        grid.Children.Add(btnStrip);
+
+        card.Child = grid;
+        return card;
+    }
+
+    void SetSyncButtonLoading(Button btn, RotateTransform spin, TextBlock label, bool isSyncing, ref bool stateFlag)
+    {
+        if (isSyncing && !stateFlag)
+        {
+            stateFlag = true;
+            btn.IsEnabled = false;
+            btn.Opacity = 0.85;
+            label.Text = "Syncing...";
+            if (!_headless)
+            {
+                spin.BeginAnimation(RotateTransform.AngleProperty,
+                    new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(850))
+                    {
+                        RepeatBehavior = RepeatBehavior.Forever,
+                    });
+            }
+        }
+        else if (!isSyncing && stateFlag)
+        {
+            stateFlag = false;
+            btn.IsEnabled = true;
+            btn.Opacity = 1.0;
+            label.Text = "Sync";
+            spin.BeginAnimation(RotateTransform.AngleProperty, null);
+            spin.Angle = 0;
+        }
+    }
+
+    void BtSyncContacts_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        SetSyncButtonLoading(BtSyncContactsBtn, BtSyncContactsSpin, BtSyncContactsLabel, true, ref _syncContactsSpinning);
+        BtContactsStatusText.Text = "Syncing contacts from phone...";
+        _callbacks.SyncBluetoothContacts?.Invoke();
+    }
+
+    void BtSyncRecents_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        SetSyncButtonLoading(BtSyncRecentsBtn, BtSyncRecentsSpin, BtSyncRecentsLabel, true, ref _syncRecentsSpinning);
+        BtRecentsStatusText.Text = "Syncing recent calls from phone...";
+        _callbacks.SyncBluetoothRecents?.Invoke();
+    }
+
+    void BtPermRepair_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        BtContactsStatusText.Text = "Reconnecting with phone permissions...";
+        _callbacks.RepairBluetoothPermissions?.Invoke();
+    }
+
+    void BtSubTab_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsInitialized || BtSubContacts is null || BtSubRecents is null || BtSubMessages is null || BtSubNotifications is null) return;
+        BtSubContacts.Visibility = BtSubContactsBtn.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        BtSubRecents.Visibility = BtSubRecentsBtn.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        BtSubMessages.Visibility = BtSubMessagesBtn.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        BtSubNotifications.Visibility = BtSubNotifsBtn.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        if (BtSubMessagesBtn.IsChecked == true) _callbacks.AcknowledgeUnreadMessages?.Invoke();
+        if (BtSubRecentsBtn.IsChecked == true) _callbacks.AcknowledgeMissedCalls?.Invoke();
+        ReconcileExpandedImmediate();
+    }
+
+    void BtSyncMessages_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        SetSyncButtonLoading(BtSyncMessagesBtn, BtSyncMessagesSpin, BtSyncMessagesLabel, true, ref _syncMessagesSpinning);
+        BtMessagesStatusText.Text = "Syncing phone messages...";
+        _callbacks.SyncBluetoothMessages?.Invoke();
+    }
+
+    void BtMsgSend_Click(object sender, RoutedEventArgs e)
+    {
+        var to = BtMsgToBox.Text?.Trim() ?? "";
+        var body = BtMsgBodyBox.Text?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(to) || string.IsNullOrWhiteSpace(body)) return;
+        PulseBounce(1.02);
+        BtMsgBodyBox.Text = "";
+        ExitInputFocus();
+        _callbacks.SendBluetoothMessage?.Invoke(to, body);
+    }
+
+    void BtNotifsClear_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        _callbacks.ClearBluetoothNotifications?.Invoke();
+    }
+
+    void BtContactSearch_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (_snapshot?.Bluetooth is not null)
+        {
+            var devs = (_snapshot.Bluetooth.Devices ?? []).Where(d => d.Connected).ToList();
+            if (devs.Count > 0)
+                UpdateBluetoothContactsList(_snapshot.Bluetooth, devs[0].Name);
+        }
+    }
+
+    void BtDialNumber_Click(object sender, RoutedEventArgs e)
+    {
+        var raw = BtContactSearchBox.Text?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        PulseBounce(1.02);
+        ExitInputFocus();
+        var resolved = ResolveContactOrNumber(raw);
+        if (string.IsNullOrEmpty(resolved) && !raw.Any(char.IsDigit))
+        {
+            resolved = (_snapshot?.Bluetooth?.Contacts ?? [])
+                .FirstOrDefault(c => c.Name.Contains(raw, StringComparison.OrdinalIgnoreCase))?.Phone ?? "";
+        }
+        var dialTarget = !string.IsNullOrEmpty(resolved) ? resolved : raw;
+        _userExpanded = false;
+        _callbacks.DialPhoneCall?.Invoke(dialTarget);
+    }
+
+    void RepairBluetooth_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.03);
+        _callbacks.RepairBluetooth?.Invoke();
+    }
+
+    void RepairWifi_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.03);
+        _callbacks.RepairWifi?.Invoke();
+    }
+
+    void FullRepair_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.03);
+        _callbacks.FullRepair?.Invoke();
+    }
+
+    void BtScan_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        if (_snapshot?.Bluetooth?.IsScanning == true)
+            _callbacks.StopBluetoothDiscovery?.Invoke();
+        else
+            _callbacks.ScanBluetooth?.Invoke();
+    }
+
+    void BtSettings_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        _btShowNearby = !_btShowNearby;
+        _btNearbyKey = null;
+        if (_snapshot is not null) ApplySnapshotToUi(_snapshot);
+        ReconcileExpandedImmediate();
+        if (_btShowNearby) _callbacks.ScanBluetooth?.Invoke();
+    }
+
+    void UpdateBluetoothPairingCard(IslandBluetoothPairingState? pair)
+    {
+        bool visible = pair is { IsVisible: true };
+        var key = visible
+            ? $"{pair!.Stage}:{pair.DeviceName}:{pair.Title}:{pair.Message}:{pair.Pin}:{pair.AllowRePair}:{pair.IsBusy}"
+            : "hidden";
+        if (key == _btPairingKey) return;
+        _btPairingKey = key;
+
+        if (!visible)
+        {
+            BtPairingCard.Visibility = Visibility.Collapsed;
+            BtPairPinInput.Text = "";
+            if (_mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Bluetooth)
+                ReconcileExpandedImmediate();
+            return;
+        }
+
+        BtPairingCard.Visibility = Visibility.Visible;
+        BtPairTitleText.Text = pair!.Title;
+        BtPairMsgText.Text = pair.Message;
+
+        var (fgKey, bgKey, glyph) = pair.Stage switch
+        {
+            "Failed" => ("NotchDanger", "NotchDangerSubtle", "\uEA39"),
+            "Succeeded" => ("NotchSuccess", "NotchSuccessSubtle", "\uE73E"),
+            "ConfirmPinMatch" or "DisplayPin" or "ProvidePin" => ("NotchAccent", "NotchAccentSubtle", "\uE8D7"),
+            "Connecting" => ("NotchSuccess", "NotchSuccessSubtle", "\uE702"),
+            _ => ("NotchAccent", "NotchAccentSubtle", "\uE702"),
+        };
+        BtPairingCard.SetResourceReference(Border.BorderBrushProperty, fgKey);
+        BtPairBadge.SetResourceReference(Border.BackgroundProperty, bgKey);
+        BtPairGlyph.SetResourceReference(TextBlock.ForegroundProperty, fgKey);
+        BtPairGlyph.Text = glyph;
+
+        bool showPin = !string.IsNullOrWhiteSpace(pair.Pin) &&
+                       (pair.Stage is "ConfirmPinMatch" or "DisplayPin");
+        BtPairPinBox.Visibility = showPin ? Visibility.Visible : Visibility.Collapsed;
+        if (showPin) BtPairPinText.Text = pair.Pin;
+
+        bool needPinInput = pair.Stage == "ProvidePin";
+        BtPairInputGrid.Visibility = needPinInput ? Visibility.Visible : Visibility.Collapsed;
+
+        bool canApprove = pair.Stage is "RequestingPermission" or "ConfirmPinMatch" or "ProvidePin";
+        BtPairApproveBtn.Visibility = canApprove ? Visibility.Visible : Visibility.Collapsed;
+        BtPairApproveBtn.Content = pair.Stage switch
+        {
+            "ConfirmPinMatch" => string.IsNullOrEmpty(pair.Pin) ? "Confirm Pair" : "Codes Match · Pair",
+            "ProvidePin" => "Submit PIN",
+            _ => pair.AllowRePair ? "Allow & Connect" : "Allow & Pair",
+        };
+        BtPairRePairBtn.Visibility = pair.Stage == "RequestingPermission" && pair.AllowRePair
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        BtPairCancelBtn.Content = pair.Stage is "Succeeded" or "Failed" ? "Close" : "Cancel";
+        BtPairCancelBtn.Visibility = Visibility.Visible;
+
+        if (_mode == IslandDisplayMode.Expanded && _activeTab == IslandHubTab.Bluetooth)
+            ReconcileExpandedImmediate();
+    }
+
+    void BtPairApprove_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        var pin = BtPairPinInput.Text?.Trim() ?? "";
+        _callbacks.RespondBluetoothPairing?.Invoke(true, pin, false);
+    }
+
+    void BtPairRePair_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        _callbacks.RespondBluetoothPairing?.Invoke(true, "", true);
+    }
+
+    void BtPairCancel_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.01);
+        _callbacks.CancelBluetoothPairing?.Invoke();
+    }
+
+    void ExpandedBtNotifOpen_Click(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        OpenActiveBannerDetail();
+    }
+
+    void ExpandedBtNotifOpenBtn_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        OpenActiveBannerDetail();
+    }
+
+    void OpenActiveBannerDetail()
+    {
+        var detail = _pendingNotchBannerItem;
+        _pendingNotchBannerItem = null;
+        DismissExpandedBluetoothNotifBanner();
+        if (detail is not null)
+            OpenBluetoothDetail(detail, expandToBtTab: true);
+    }
+
+    void ExpandedBtNotifDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        _pendingNotchBannerItem = null;
+        DismissExpandedBluetoothNotifBanner();
+    }
+
+    void ExpandedBtNotifCopyOtp_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        CopyOtpAndClose(ExpandedBtNotifCopyOtpBtn);
+    }
+
+    void OtpCopy_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        CopyOtpAndClose(OtpCopyBtn);
+    }
+
+    void CopyOtpAndClose(Button targetBtn)
+    {
+        if (string.IsNullOrEmpty(_activeOtpCode)) return;
+        _callbacks.CopyStringToPc?.Invoke(_activeOtpCode);
+        PulseBounce(1.03);
+        targetBtn.Content = "Copied ✓";
+        var closeDelay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(550) };
+        closeDelay.Tick += (_, _) =>
+        {
+            closeDelay.Stop();
+            DismissExpandedBluetoothNotifBanner();
+            DismissOtpPopup();
+        };
+        closeDelay.Start();
+    }
+
+    void OtpClose_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        DismissOtpPopup();
+    }
+
+    void BtDetailClose_Click(object sender, RoutedEventArgs e)
+    {
+        BtMessageDetailCard.Visibility = Visibility.Collapsed;
+        _btActiveDetail = null;
+        ReconcileExpandedImmediate();
+    }
+
+    void BtDetailCopy_Click(object sender, RoutedEventArgs e)
+    {
+        if (_btActiveDetail is { Body: { Length: > 0 } text })
+        {
+            _callbacks.CopyStringToPc?.Invoke(text);
+            BtDetailCopyBtn.Content = "Copied";
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+            t.Tick += (_, _) => { t.Stop(); BtDetailCopyBtn.Content = "Copy"; };
+            t.Start();
+        }
+    }
+
+    void BtDetailCall_Click(object sender, RoutedEventArgs e)
+    {
+        if (_btActiveDetail is null) return;
+        var num = ResolveContactOrNumber(_btActiveDetail.TargetRecipient);
+        if (!string.IsNullOrEmpty(num))
+            _callbacks.DialPhoneCall?.Invoke(num);
+    }
+
+    void BtDetailReply_Click(object sender, RoutedEventArgs e)
+    {
+        if (_btActiveDetail is null) return;
+        var target = ResolveContactOrNumber(_btActiveDetail.TargetRecipient);
+        BtSubMessagesBtn.IsChecked = true;
+        BtMsgToBox.Text = string.IsNullOrEmpty(target) ? _btActiveDetail.TargetRecipient : target;
+        BtMessageDetailCard.Visibility = Visibility.Collapsed;
+        ReconcileExpandedImmediate();
+        BtMsgBodyBox.Focus();
+    }
+
+    void BtSendFile_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        _callbacks.SendBluetoothFile?.Invoke();
+    }
+
+    void IslandPluginFolder_Click(object sender, RoutedEventArgs e)
+    {
+        PulseBounce(1.02);
+        _callbacks.OpenPluginsFolder?.Invoke();
+    }
+
     public void CompactMediaBtn_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         ResetCompactIdle();
         ExpandHub(IslandHubTab.Media);
+    }
+
+    void CompactMissedCallBtn_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        ResetCompactIdle();
+        _callbacks.AcknowledgeMissedCalls?.Invoke();
+        ExpandHub(IslandHubTab.Bluetooth);
+        BtSubRecentsBtn.IsChecked = true;
+    }
+
+    void CompactUnreadMsgBtn_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        ResetCompactIdle();
+        _callbacks.AcknowledgeUnreadMessages?.Invoke();
+        ExpandHub(IslandHubTab.Bluetooth);
+        BtSubMessagesBtn.IsChecked = true;
+    }
+
+    void ExpandedBatteryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        PulseBounce(1.02);
+        SelectHubTab(IslandHubTab.Bluetooth);
+    }
+
+    void ExpandedMissedCallBtn_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        PulseBounce(1.02);
+        _callbacks.AcknowledgeMissedCalls?.Invoke();
+        SelectHubTab(IslandHubTab.Bluetooth);
+        BtSubRecentsBtn.IsChecked = true;
+    }
+
+    void ExpandedUnreadMsgBtn_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        PulseBounce(1.02);
+        _callbacks.AcknowledgeUnreadMessages?.Invoke();
+        SelectHubTab(IslandHubTab.Bluetooth);
+        BtSubMessagesBtn.IsChecked = true;
     }
 
     void ClipTabServerToggle_Click(object sender, RoutedEventArgs e)

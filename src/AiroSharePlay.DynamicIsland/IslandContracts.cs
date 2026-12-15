@@ -9,7 +9,18 @@ public enum IslandDisplayMode
     DeviceFoundToast,
     ClipboardNotice,
     DropTarget,
+    PhoneCall,
+    OtpAlert,
 }
+
+public sealed record IslandCallItem(
+    string CallId,
+    string CallerName,
+    string PhoneNumber,
+    string DeviceName,
+    string State, // Incoming | Outgoing | Active
+    bool Muted,
+    string DurationText);
 
 public sealed record IslandPeerItem(
     string Id,
@@ -49,6 +60,7 @@ public enum IslandHubTab
 {
     Drop,
     Wifi,
+    Bluetooth,
     Clipboard,
     Mirror,
     Media,
@@ -104,7 +116,14 @@ public sealed record IslandMediaInfo(
     string Title,
     string AppName,
     int VolumePercent = 100,
-    bool IsMuted = false);
+    bool IsMuted = false,
+    string SourceKind = "PC",
+    string DeviceName = "",
+    string Artist = "",
+    bool CanStreamAudioToPc = false,
+    bool IsStreamingAudioToPc = false,
+    string AudioStreamStatus = "",
+    string SelectedSource = "auto");
 
 public sealed record IslandClipboardEntry(
     string Id,
@@ -113,6 +132,103 @@ public sealed record IslandClipboardEntry(
     string Title,
     string Subtitle,
     bool CanOpen);
+
+public sealed record IslandBluetoothDeviceItem(
+    string Id,
+    string Name,
+    string Kind,
+    bool SupportsCalls,
+    bool Connected,
+    int? BatteryPercent = null,
+    string Address = "",
+    string Model = "",
+    string Manufacturer = "",
+    string Transport = "",
+    bool IsCharging = false,
+    int ChargeDelta = 0);
+
+public sealed record IslandBluetoothNearbyItem(
+    string Id,
+    string Name,
+    string Kind,
+    int SignalDbm,
+    bool IsPaired,
+    ulong BluetoothAddress = 0,
+    bool IsBle = true);
+
+public sealed record IslandBluetoothPairingState(
+    bool IsVisible,
+    string Stage, // RequestingPermission | Pairing | ConfirmPinMatch | DisplayPin | ProvidePin | Connecting | Succeeded | Failed
+    string DeviceName,
+    string Title,
+    string Message,
+    string Pin = "",
+    bool AllowRePair = false,
+    bool IsBusy = false);
+
+public sealed record IslandBluetoothContactItem(
+    string Name,
+    string Phone,
+    string Source);
+
+public sealed record IslandBluetoothRecentCallItem(
+    string Name,
+    string Phone,
+    string CallType,
+    string TimestampText);
+
+public sealed record IslandBluetoothNotificationItem(
+    uint Uid,
+    string AppName,
+    string Title,
+    string Message,
+    string TimestampText,
+    bool IsMessage);
+
+public sealed record IslandBluetoothMessageItem(
+    string Id,
+    string Sender,
+    string Recipient,
+    string Body,
+    bool IsOutgoing,
+    string SourceApp,
+    string TimestampText,
+    bool IsUnread = false);
+
+public sealed record IslandBluetoothSnapshot(
+    bool IsScanning,
+    string StatusText,
+    IReadOnlyList<IslandBluetoothDeviceItem> Devices,
+    IReadOnlyList<IslandBluetoothNearbyItem>? NearbyDevices = null,
+    IReadOnlyList<IslandBluetoothContactItem>? Contacts = null,
+    string ContactsStatus = "",
+    bool ContactsSyncFailed = false,
+    IReadOnlyList<IslandBluetoothNotificationItem>? Notifications = null,
+    IReadOnlyList<IslandBluetoothMessageItem>? Messages = null,
+    string MessagesStatus = "",
+    bool MessagesPermissionNeeded = false,
+    IslandBluetoothPairingState? Pairing = null,
+    IReadOnlyList<IslandBluetoothRecentCallItem>? Recents = null,
+    string RecentsStatus = "",
+    bool IsSyncingContacts = false,
+    bool IsSyncingRecents = false,
+    bool IsSyncingMessages = false,
+    int UnreadMessages = 0,
+    int UnreadMissedCalls = 0);
+
+public sealed record IslandPluginItem(
+    string Id,
+    string Name,
+    string Version,
+    string Author,
+    string Description,
+    string Category,
+    IReadOnlyList<string> Brands,
+    bool IsBuiltIn,
+    bool Enabled,
+    string State,
+    string Error,
+    int PeerCount);
 
 public sealed record IslandToolboxSnapshot(
     bool AutoAccept,
@@ -145,7 +261,10 @@ public sealed record IslandToolboxSnapshot(
     bool ClipboardPinEnabled = false,
     string ClipboardPin = "",
     int ClipboardAuthSessions = 0,
-    bool StartOnWindowsStartup = false);
+    bool StartOnWindowsStartup = false,
+    IReadOnlyList<IslandPluginItem>? Plugins = null,
+    string PluginsFolder = "",
+    string RepairStatusText = "");
 
 public sealed record IslandClipboardItem(
     string Source,
@@ -185,7 +304,9 @@ public sealed record IslandStatusSnapshot(
     bool IsActiveServiceEnabled = true,
     bool AirDropEnabled = true,
     bool HasInternet = true,
-    bool ShowWifiInternetNotice = false)
+    bool ShowWifiInternetNotice = false,
+    IslandCallItem? ActiveCall = null,
+    IslandBluetoothSnapshot? Bluetooth = null)
 {
     public bool IsQuickShareMode => string.Equals(ActiveNearbyService, "quickshare", StringComparison.OrdinalIgnoreCase);
 }
@@ -238,6 +359,8 @@ public sealed class IslandCallbacks
     public Action? RunHardwareCheck { get; init; }
     public Action? DismissCapabilityBanner { get; init; }
     public Action<string>? SendMediaCommand { get; init; }
+    public Action<string>? SelectMediaSource { get; init; }
+    public Action<bool>? TogglePhoneAudioToPc { get; init; }
     public Action<int>? SetVolumePercent { get; init; }
     public Action<bool>? ToggleClockFormat { get; init; }
     public Action<string>? CopyClipboardEntry { get; init; }
@@ -256,4 +379,31 @@ public sealed class IslandCallbacks
     public Action<bool>? ToggleIslandAutoHide { get; init; }
     public Action<bool>? ToggleAutoRepairNetwork { get; init; }
     public Action<bool>? ToggleStartOnStartup { get; init; }
+    public Action<string, bool>? TogglePluginEnabled { get; init; }
+    public Action? InstallPlugin { get; init; }
+    public Action<string>? UninstallPlugin { get; init; }
+    public Action? OpenPluginsFolder { get; init; }
+    public Action? AnswerPhoneCall { get; init; }
+    public Action? HangupPhoneCall { get; init; }
+    public Action? TogglePhoneCallMute { get; init; }
+    public Action<string>? DialPhoneCall { get; init; }
+    public Action? ScanBluetooth { get; init; }
+    public Action? StopBluetoothDiscovery { get; init; }
+    public Action? SendBluetoothFile { get; init; }
+    public Action? SyncBluetoothContacts { get; init; }
+    public Action? SyncBluetoothRecents { get; init; }
+    public Action<string, string>? AddBluetoothContact { get; init; }
+    public Action? RepairBluetoothPermissions { get; init; }
+    public Action<IslandBluetoothNearbyItem>? PairOrConnectBluetoothDevice { get; init; }
+    public Action<bool, string, bool>? RespondBluetoothPairing { get; init; } // (accept, pin, forceRePair)
+    public Action? CancelBluetoothPairing { get; init; }
+    public Action? SyncBluetoothMessages { get; init; }
+    public Action<string, string>? SendBluetoothMessage { get; init; }
+    public Action? ClearBluetoothNotifications { get; init; }
+    public Action<uint>? DismissBluetoothNotification { get; init; }
+    public Action? AcknowledgeUnreadMessages { get; init; }
+    public Action? AcknowledgeMissedCalls { get; init; }
+    public Action? RepairBluetooth { get; init; }
+    public Action? RepairWifi { get; init; }
+    public Action? FullRepair { get; init; }
 }

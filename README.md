@@ -5,11 +5,11 @@
 <h1 align="center">AiroNotch</h1>
 
 <p align="center">
-  <strong>Dynamic Notch Hub for Windows 10 &amp; 11 — AirDrop, Quick Share, AirPlay, Chromecast, Wi-Fi &amp; PWA Clipboard</strong>
+  <strong>Dynamic Notch Hub for Windows 10 &amp; 11 — AirDrop, Quick Share, Bluetooth Phone Hub, AirPlay, Chromecast, Wi-Fi &amp; PWA Clipboard</strong>
 </p>
 
 <p align="center">
-  A fast, self-contained <code>.NET 8</code> + <code>Rust</code> desktop notch for Windows that brings native Apple AirDrop (AWDL), Google Quick Share, AirPlay &amp; Chromecast mirroring, a built-in Wi-Fi Manager, SMTC media controls, and a PIN-locked mobile PWA clipboard into one floating island.
+  A fast, self-contained <code>.NET 8</code> + <code>Rust</code> desktop notch for Windows combining native Apple AirDrop (AWDL), Google Quick Share, a built-in Bluetooth Phone Hub (calls, contacts, recents, messages, notifications, OTP extractor, battery &amp; mobile media), AirPlay &amp; Chromecast mirroring, a Wi-Fi Manager, and a PIN-locked mobile PWA clipboard into one floating island.
 </p>
 
 <p align="center">
@@ -44,10 +44,11 @@
 | Module | What It Does | Protocol / Engine |
 | :--- | :--- | :--- |
 | **Nearby Drop** | Bidirectional file, photo &amp; link transfers with iPhone, iPad, Mac &amp; Android | Native Rust AirDrop (`AWDL`) + Google Quick Share |
+| **Bluetooth Phone Hub** | In-app pairing, HFP calls, Recents &amp; Contacts, SMS/Notifications, OTP popup &amp; Phone Battery | WinRT BLE (`ANCS`/`AMS`) + `HFP 1.7` + `PBAP`/`MAP` + `cfgmgr32` |
 | **Wireless Display** | Low-latency screen mirroring &amp; audio casting from iOS/macOS or Android | AirPlay (`WebGL2` / `WebCodecs` + `AAC-ELD`/`ALAC`) &amp; CastV2 |
 | **Wi-Fi Manager** | Scan, connect, forget &amp; auto-repair Wi-Fi ↔ Ethernet switches | DPAPI Credential Vault + Windows/Service Radio Coordinator |
+| **Media &amp; Phone Audio** | Unified PC &amp; Phone playback controls (`Auto \| PC \| Phone`) + Bluetooth speaker sink | Windows `SMTC` + Apple `AMS` (`BLE`) + `AudioPlaybackConnection` |
 | **PWA Clipboard** | Sync text, links, photos &amp; files with any phone browser or Apple Shortcut | Local HTTP + `mDNS (.local)` + 1-Time PIN Lock (`HttpOnly`) |
-| **Media &amp; Status** | Live Windows playback controls (`SMTC`), 12h/24h clock &amp; internet health dot | Windows Media Session + Independent Connectivity Probe |
 
 ---
 
@@ -79,21 +80,27 @@ Get-FileHash .\AiroNotch-Setup-win-x64.exe -Algorithm SHA256
 ### 1. Dynamic Notch Experience
 - **Spring-Physics Island:** Smooth 60+ FPS spring transitions between **Hidden**, **Relaxed**, and **Expanded** hub states, with click-to-expand, drag-up-to-hide, cursor-yield pass-through, and optional idle fade/auto-hide.
 - **6 Curated Themes:** Switch live between `Obsidian`, `Midnight`, `Aurora`, `Ocean`, `Sunset`, and `FrostLight`.
-- **Live Status & Media:** Displays active service status, independent internet connectivity indicator (`Green` / `Red`), 12h/24h clock, and compact **Media** controls via Windows `SMTC` (`Play/Pause`, `Previous`, `Next`, `Volume`).
+- **Live Status &amp; Dynamic Badges:** Displays active service status, independent internet connectivity indicator (`Green` / `Red`), live connected phone battery badge, dynamic unread message &amp; missed call pills (auto-cleared once viewed), 12h/24h clock, and compact **Media** EQ badge.
 
-### 2. Nearby Drop (Apple AirDrop + Google Quick Share)
+### 2. Bluetooth Phone Hub & Phone Media (iOS & Android)
+- **In-App Pairing & Real-Time Discovery:** Pair and grant permissions in-app without leaving to Windows Settings, backed by live BLE RSSI & AEP filtering and connect/disconnect notch popups.
+- **Direct Calling, Recents & Contacts:** Persistent `HFP 1.7` dialer with incoming/active Dynamic Island call banner (`Answer`, `Decline / End`, `Mute`), PBAP phonebook sync, and a **`Recents`** call-history tab (`Incoming`, `Outgoing`, `Missed`) with 1-click **Message** & **Call**.
+- **Instant Messages, Notifications & OTP Extractor:** Read & reply to SMS (`MAP`), view live iOS lockscreen notifications (`ANCS`), and auto-extract `4–8` digit OTP codes into a **10-second** copy toast.
+- **Cross-Platform Phone Media:** View and control **Apple Media Service (`AMS` over BLE)** tracks alongside Windows `SMTC` (`Auto | PC | Phone`), or toggle **`Phone Audio`** (`AudioPlaybackConnection`) to stream **Android & iPhone** audio through PC speakers.
+
+### 3. Nearby Drop (Apple AirDrop + Google Quick Share)
 - **One Active Radio Mode:** Cleanly toggle between **Apple · AirDrop** and **Android · Quick Share** so wireless radios never conflict.
 - **Native Rust Performance:** Powered by compiled Rust binaries (`airoshareplay-airdrop.exe` and `airoshareplay-quickshare.exe`) with fast offline sweep, drag-and-drop sending, inline **Accept / Decline** offers, **Auto-Accept**, and **Keep original HEIC / ProRes** option.
-- **Built-in Hardware Check:** Automatically inspects PCIe Wi-Fi hardware on first launch and surfaces clear capability badges so unsupported Wi-Fi cards skip AWDL setup while keeping Quick Share, AirPlay, Chromecast, and Clipboard ready.
+- **Built-in Hardware Check:** Automatically inspects PCIe Wi-Fi hardware on first launch and surfaces clear capability badges so unsupported Wi-Fi cards skip AWDL setup while keeping Quick Share, AirPlay, Chromecast, Bluetooth, and Clipboard ready.
 
-### 3. Screen Mirroring (AirPlay + Chromecast)
+### 4. Screen Mirroring (AirPlay + Chromecast)
 - **AirPlay Receiver:** Isolated `WebView2` viewer with `VideoDecoder` + zero-copy `WebGL2` GPU rendering, automatic aspect-ratio sizing, `F11` / double-click fullscreen, and `AAC-ELD` / `ALAC` audio.
 - **Chromecast Receiver:** CastV2 protocol receiver (`port 8009`) for Android casting, mutually exclusive with AirPlay/AirDrop with automatic safety switching.
 
-### 4. Built-In Wi-Fi Manager
-- Scan nearby networks, view RSSI signal bars and security modes, connect with saved DPAPI-encrypted credentials, forget networks, and auto-repair connectivity across Wi-Fi ↔ Ethernet route switches.
+### 5. Built-In Wi-Fi Manager & Plugin Host
+- Scan nearby networks, view RSSI signal bars and security modes, connect with saved DPAPI-encrypted credentials, forget networks, auto-repair connectivity across Wi-Fi ↔ Ethernet route switches, and extend device protocols via the **Plugins & Protocols** manager in Settings.
 
-### 5. PIN-Protected PWA Clipboard & iOS Shortcuts
+### 6. PIN-Protected PWA Clipboard & iOS Shortcuts
 - **iOS-Dock Mobile Web App:** Responsive dark/light PWA with floating bottom dock (`Sync`, `Recent`, `Setup`), upload progress bar, last-5 history filter, and `.local` mDNS pairing.
 - **1-Time PIN Security:** Enable **Clipboard Server PIN Lock** in Settings to protect `/`, `/clip`, `/api/state`, `/api/item/*`, and `/shortcuts/*`. Unauthenticated callers see a clean PIN pad (`4–16` chars, 5-attempt `429` IP lockout, `HttpOnly` session cookies, instant **Lock All** revocation).
 - **QR Code & Shortcut Ready:** Pairing QR codes and the copied iOS endpoint automatically embed `?pin=` when PIN Lock is enabled; includes Apple-signed `Send to PC.shortcut` and `Copy from PC.shortcut` ([Shortcuts Guide](docs/SHORTCUTS_GUIDE.md)).

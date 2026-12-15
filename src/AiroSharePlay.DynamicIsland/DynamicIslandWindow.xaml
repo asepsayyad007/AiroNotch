@@ -278,6 +278,12 @@
       <Setter Property="BorderThickness" Value="0"/>
     </Style>
 
+    <Style x:Key="SuccessPill" TargetType="Button" BasedOn="{StaticResource PillBtn}">
+      <Setter Property="Background" Value="{DynamicResource NotchSuccessSubtle}"/>
+      <Setter Property="Foreground" Value="{DynamicResource NotchSuccess}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+
     <!-- Top Navigation TabButton: icon-only inactive, expanding frosted glass capsule when active -->
     <Style x:Key="IslandTabButton" TargetType="RadioButton">
       <Setter Property="Foreground" Value="{DynamicResource NotchTextSub}"/>
@@ -793,6 +799,9 @@
               <ColumnDefinition Width="Auto"/>
               <ColumnDefinition Width="Auto"/>
               <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
 
             <!-- Col 0: Service SVG(s) + optional transient status dot / clipboard glyph / label -->
@@ -812,7 +821,7 @@
                          Foreground="{DynamicResource NotchAccent}" VerticalAlignment="Center" Margin="5,0,0,0" Visibility="Collapsed"/>
               <TextBlock x:Name="CompactTitleText" Text="AirDrop : ON" FontSize="11.5" FontWeight="SemiBold"
                          Foreground="{DynamicResource NotchText}" VerticalAlignment="Center" Margin="6,0,0,0"
-                         MaxWidth="190" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+                         MaxWidth="230" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
             </StackPanel>
 
             <!-- Col 1: Compact Music Icon Only (visible when media is playing; click opens Music tab in full island) -->
@@ -851,6 +860,75 @@
                        Margin="6,0,0,0" VerticalAlignment="Center"
                        ToolTip="Internet status (Green = Connected, Red = No Internet)"/>
             </StackPanel>
+
+            <!-- Col 3: Dynamic Missed Call Alert Icon (only visible when new missed call exists) -->
+            <Button x:Name="CompactMissedCallBadge" Grid.Column="3" Margin="7,0,0,0" Cursor="Hand" Focusable="False"
+                    Visibility="Collapsed" ToolTip="Missed Call — click to view Recents" Click="CompactMissedCallBtn_Click">
+              <Button.Template>
+                <ControlTemplate TargetType="Button">
+                  <Border x:Name="MissPill" Background="{DynamicResource NotchDangerSubtle}" BorderBrush="{DynamicResource NotchDanger}"
+                          BorderThickness="1" CornerRadius="8" Padding="5.5,2.5" VerticalAlignment="Center">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter TargetName="MissPill" Property="Opacity" Value="0.82"/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Button.Template>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="&#xE779;" FontFamily="{StaticResource IconFont}" FontSize="10"
+                           Foreground="{DynamicResource NotchDanger}" VerticalAlignment="Center"/>
+                <TextBlock x:Name="CompactMissedCallCountText" Text="1" FontSize="10" FontWeight="SemiBold"
+                           Foreground="{DynamicResource NotchDanger}" VerticalAlignment="Center" Margin="3,0,0,0" Visibility="Collapsed"/>
+              </StackPanel>
+            </Button>
+
+            <!-- Col 4: Dynamic Unread Message Alert Icon (only visible when unread message exists) -->
+            <Button x:Name="CompactUnreadMsgBadge" Grid.Column="4" Margin="6,0,0,0" Cursor="Hand" Focusable="False"
+                    Visibility="Collapsed" ToolTip="Unread Message — click to read" Click="CompactUnreadMsgBtn_Click">
+              <Button.Template>
+                <ControlTemplate TargetType="Button">
+                  <Border x:Name="MsgPill" Background="{DynamicResource NotchAccentSubtle}" BorderBrush="{DynamicResource NotchAccent}"
+                          BorderThickness="1" CornerRadius="8" Padding="5.5,2.5" VerticalAlignment="Center">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter TargetName="MsgPill" Property="Opacity" Value="0.82"/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Button.Template>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="&#xE8BD;" FontFamily="{StaticResource IconFont}" FontSize="10"
+                           Foreground="{DynamicResource NotchAccent}" VerticalAlignment="Center"/>
+                <TextBlock x:Name="CompactUnreadMsgCountText" Text="1" FontSize="10" FontWeight="SemiBold"
+                           Foreground="{DynamicResource NotchAccent}" VerticalAlignment="Center" Margin="3,0,0,0" Visibility="Collapsed"/>
+              </StackPanel>
+            </Button>
+
+            <!-- Col 5: Connected Bluetooth Mobile Battery Badge (right side of time) -->
+            <Border x:Name="CompactPhoneBatteryBadge" Grid.Column="5" Margin="7,0,0,0" CornerRadius="8"
+                    Padding="6,2.5" Background="{DynamicResource NotchSuccessSubtle}" VerticalAlignment="Center"
+                    BorderThickness="1" BorderBrush="Transparent" RenderTransformOrigin="0.5,0.5"
+                    Visibility="Collapsed" ToolTip="Connected Bluetooth phone battery">
+              <Border.RenderTransform>
+                <ScaleTransform x:Name="CompactPhoneBatteryScale"/>
+              </Border.RenderTransform>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock x:Name="CompactPhoneBatteryGlyph" Text="&#xE8EA;" FontFamily="{StaticResource IconFont}"
+                           FontSize="10" Foreground="{DynamicResource NotchSuccess}" VerticalAlignment="Center" Margin="0,0,3.5,0"
+                           RenderTransformOrigin="0.5,0.5">
+                  <TextBlock.RenderTransform>
+                    <ScaleTransform x:Name="CompactBatteryGlyphScale"/>
+                  </TextBlock.RenderTransform>
+                </TextBlock>
+                <TextBlock x:Name="CompactPhoneBatteryText" Text="100%" FontSize="10.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource NotchSuccess}" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Border>
           </Grid>
 
           <!-- 2. DEVICE FOUND TOAST -->
@@ -997,9 +1075,95 @@
             </StackPanel>
           </Grid>
 
+          <!-- 6B. BLUETOOTH PHONE CALL (INCOMING / ACTIVE / OUTGOING) -->
+          <Grid x:Name="PanelPhoneCall" VerticalAlignment="Top" Margin="16,12,16,14" Visibility="Collapsed">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                <Button x:Name="CallAnswerBtn" Style="{StaticResource SuccessPill}" Content="Answer" Margin="0,0,6,0"
+                        Click="CallAnswer_Click"/>
+                <Button x:Name="CallMuteBtn" Style="{StaticResource PillBtn}" Content="Mute" Margin="0,0,6,0"
+                        Visibility="Collapsed" Click="CallMute_Click"/>
+                <Button x:Name="CallHangupBtn" Style="{StaticResource DangerPill}" Content="Decline"
+                        Click="CallHangup_Click"/>
+              </StackPanel>
+
+              <!-- Left Calling Animation (Concentric Rings + Phone Glyph) -->
+              <Grid Width="48" Height="48" Margin="0,0,10,0" VerticalAlignment="Center">
+                <Ellipse x:Name="CallRing1" Stroke="{DynamicResource NotchSuccess}" StrokeThickness="1.8"
+                         Opacity="0" RenderTransformOrigin="0.5,0.5">
+                  <Ellipse.RenderTransform><ScaleTransform x:Name="CallRing1Scale" ScaleX="0.82" ScaleY="0.82"/></Ellipse.RenderTransform>
+                </Ellipse>
+                <Ellipse x:Name="CallRing2" Stroke="{DynamicResource NotchSuccess}" StrokeThickness="1.3"
+                         Opacity="0" RenderTransformOrigin="0.5,0.5">
+                  <Ellipse.RenderTransform><ScaleTransform x:Name="CallRing2Scale" ScaleX="0.82" ScaleY="0.82"/></Ellipse.RenderTransform>
+                </Ellipse>
+                <Border x:Name="CallIconBadge" Width="36" Height="36" CornerRadius="18"
+                        Background="{DynamicResource NotchSuccessSubtle}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        RenderTransformOrigin="0.5,0.5">
+                  <Border.RenderTransform><ScaleTransform x:Name="CallBadgeScale" ScaleX="1" ScaleY="1"/></Border.RenderTransform>
+                  <TextBlock Text="&#xE717;" FontFamily="{StaticResource IconFont}" FontSize="15"
+                             Foreground="{DynamicResource NotchSuccess}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+              </Grid>
+
+              <StackPanel VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <TextBlock x:Name="CallCallerText" Text="Mobile Call" FontSize="13" FontWeight="SemiBold"
+                             Foreground="{DynamicResource NotchText}" TextTrimming="CharacterEllipsis" MaxWidth="185"/>
+                  <StackPanel x:Name="CallWavePanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed">
+                    <Border Width="2.5" Height="12" CornerRadius="1.2" Background="{DynamicResource NotchSuccess}" Margin="0,0,2,0" RenderTransformOrigin="0.5,0.5">
+                      <Border.RenderTransform><ScaleTransform x:Name="CallWave1" ScaleY="0.45"/></Border.RenderTransform>
+                    </Border>
+                    <Border Width="2.5" Height="14" CornerRadius="1.2" Background="{DynamicResource NotchSuccess}" Margin="0,0,2,0" RenderTransformOrigin="0.5,0.5">
+                      <Border.RenderTransform><ScaleTransform x:Name="CallWave2" ScaleY="0.85"/></Border.RenderTransform>
+                    </Border>
+                    <Border Width="2.5" Height="12" CornerRadius="1.2" Background="{DynamicResource NotchSuccess}" Margin="0,0,2,0" RenderTransformOrigin="0.5,0.5">
+                      <Border.RenderTransform><ScaleTransform x:Name="CallWave3" ScaleY="0.55"/></Border.RenderTransform>
+                    </Border>
+                    <Border Width="2.5" Height="10" CornerRadius="1.2" Background="{DynamicResource NotchSuccess}" RenderTransformOrigin="0.5,0.5">
+                      <Border.RenderTransform><ScaleTransform x:Name="CallWave4" ScaleY="0.75"/></Border.RenderTransform>
+                    </Border>
+                  </StackPanel>
+                </StackPanel>
+                <TextBlock x:Name="CallStatusText" Text="Incoming Bluetooth Call" FontSize="10.5"
+                           Foreground="{DynamicResource NotchTextSub}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </DockPanel>
+          </Grid>
+
+          <!-- 6C. INSTANT OTP EXTRACTOR ON RELAXED ISLAND (10-SECOND AUTO-CLOSE) -->
+          <Grid x:Name="PanelOtp" VerticalAlignment="Top" Margin="16,10,16,8" Visibility="Collapsed">
+            <StackPanel>
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                  <Button x:Name="OtpCopyBtn" Style="{StaticResource SuccessPill}" Content="Copy" Padding="11,4.5" FontSize="10.5"
+                          Margin="0,0,5,0" Click="OtpCopy_Click"/>
+                  <Button Style="{StaticResource PillBtn}" Content="×" Padding="8,4" FontSize="10.5"
+                          ToolTip="Close OTP" Click="OtpClose_Click"/>
+                </StackPanel>
+                <Border Width="32" Height="32" CornerRadius="10" Background="{DynamicResource NotchSuccessSubtle}"
+                        Margin="0,0,10,0" VerticalAlignment="Center">
+                  <TextBlock Text="&#xE8D7;" FontFamily="{StaticResource IconFont}" FontSize="14"
+                             Foreground="{DynamicResource NotchSuccess}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock x:Name="OtpSourceText" Text="OTP Code · SMS" FontSize="10"
+                             Foreground="{DynamicResource NotchTextSub}" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock x:Name="OtpCodeText" Text="482910" FontSize="17" FontWeight="Bold"
+                             FontFamily="Consolas, Segoe UI" Foreground="{DynamicResource NotchSuccess}"/>
+                </StackPanel>
+              </DockPanel>
+              <Border Height="2.5" CornerRadius="1.5" Margin="0,6,0,0" Background="{DynamicResource NotchChipBg}" ClipToBounds="True">
+                <Border x:Name="OtpCountdownFill" HorizontalAlignment="Left" Width="336" CornerRadius="1.5"
+                        Background="{DynamicResource NotchSuccess}"/>
+              </Border>
+            </StackPanel>
+          </Grid>
+
           <!-- 7. EXPANDED APPLE-STYLE HUB -->
           <Grid x:Name="PanelExpanded" VerticalAlignment="Top" Margin="18,13,18,6" Visibility="Collapsed">
             <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
               <RowDefinition Height="Auto"/>
               <RowDefinition Height="Auto"/>
               <RowDefinition Height="Auto"/>
@@ -1020,6 +1184,8 @@
                              GroupName="hubTabs" Checked="HubTab_Checked"/>
                 <RadioButton x:Name="HubTabWifi" Style="{StaticResource IslandTabButton}" Tag="&#xE701;" Content="Wi-Fi"
                              GroupName="hubTabs" Checked="HubTab_Checked"/>
+                <RadioButton x:Name="HubTabBluetooth" Style="{StaticResource IslandTabButton}" Tag="&#xE702;" Content="Bluetooth"
+                             GroupName="hubTabs" Checked="HubTab_Checked"/>
                 <RadioButton x:Name="HubTabClipboard" Style="{StaticResource IslandTabButton}" Tag="&#xE77F;" Content="Clipboard"
                              GroupName="hubTabs" Checked="HubTab_Checked"/>
                 <RadioButton x:Name="HubTabMedia" Style="{StaticResource IslandTabButton}" Tag="&#xE8D6;" Content="Media"
@@ -1031,6 +1197,73 @@
                       ToolTip="Hide Dynamic Island (tuck to top edge)" Click="HideIsland_Click"/>
 
               <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <!-- Dynamic Missed Call Pill (only visible when new missed call exists) -->
+                <Button x:Name="ExpandedMissedCallBadge" Cursor="Hand" Focusable="False" Margin="0,0,5,0"
+                        Visibility="Collapsed" ToolTip="Missed call — click to view Recents" Click="ExpandedMissedCallBtn_Click">
+                  <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                      <Border x:Name="bd" Background="{DynamicResource NotchDangerSubtle}" BorderBrush="{DynamicResource NotchDanger}"
+                              BorderThickness="1" CornerRadius="7" Padding="5,2.5" VerticalAlignment="Center">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="bd" Property="Opacity" Value="0.82"/>
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Button.Template>
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="&#xE779;" FontFamily="{StaticResource IconFont}" FontSize="9.5"
+                               Foreground="{DynamicResource NotchDanger}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="ExpandedMissedCallText" Text="1" FontSize="9.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource NotchDanger}" VerticalAlignment="Center" Margin="3,0,0,0"/>
+                  </StackPanel>
+                </Button>
+
+                <!-- Dynamic Unread Message Pill (only visible when unread message exists) -->
+                <Button x:Name="ExpandedUnreadMsgBadge" Cursor="Hand" Focusable="False" Margin="0,0,5,0"
+                        Visibility="Collapsed" ToolTip="Unread message — click to open Messages" Click="ExpandedUnreadMsgBtn_Click">
+                  <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                      <Border x:Name="bd" Background="{DynamicResource NotchAccentSubtle}" BorderBrush="{DynamicResource NotchAccent}"
+                              BorderThickness="1" CornerRadius="7" Padding="5,2.5" VerticalAlignment="Center">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="bd" Property="Opacity" Value="0.82"/>
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Button.Template>
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="&#xE8BD;" FontFamily="{StaticResource IconFont}" FontSize="9.5"
+                               Foreground="{DynamicResource NotchAccent}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="ExpandedUnreadMsgText" Text="1" FontSize="9.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource NotchAccent}" VerticalAlignment="Center" Margin="3,0,0,0"/>
+                  </StackPanel>
+                </Button>
+
+                <!-- Connected Mobile Battery Pill -->
+                <Button x:Name="ExpandedPhoneBatteryBadge" Cursor="Hand" Focusable="False" Margin="0,0,6,0"
+                        Visibility="Collapsed" ToolTip="Connected mobile battery — open Bluetooth" Click="ExpandedBatteryBtn_Click">
+                  <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </ControlTemplate>
+                  </Button.Template>
+                  <Border x:Name="ExpandedPhoneBatteryBox" Background="{DynamicResource NotchSuccessSubtle}" BorderThickness="1"
+                          BorderBrush="Transparent" CornerRadius="7" Padding="5.5,2" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                      <TextBlock x:Name="ExpandedPhoneBatteryGlyph" Text="&#xE8EA;" FontFamily="{StaticResource IconFont}" FontSize="9.5"
+                                 Foreground="{DynamicResource NotchSuccess}" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                      <TextBlock x:Name="ExpandedPhoneBatteryText" Text="100%" FontSize="10" FontWeight="SemiBold"
+                                 Foreground="{DynamicResource NotchSuccess}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                  </Border>
+                </Button>
+
                 <TextBlock x:Name="ExpandedClockText" Text="9:50 AM" FontSize="11.5" FontWeight="SemiBold"
                            Foreground="{DynamicResource NotchTextSub}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                 <Ellipse x:Name="ExpandedStatusBar" Width="6.5" Height="6.5" Fill="{DynamicResource NotchSuccess}"
@@ -1044,8 +1277,40 @@
               </StackPanel>
             </Grid>
 
+            <!-- LIVE EXPANDED NOTCH NOTIFICATION BANNER (Message / App Alert) -->
+            <Border x:Name="ExpandedBtNotifBanner" Grid.Row="1" Style="{StaticResource Tile}" Margin="0,0,0,6"
+                    Padding="10,7" Visibility="Collapsed" BorderBrush="{DynamicResource NotchAccent}" Cursor="Hand"
+                    MouseLeftButtonUp="ExpandedBtNotifOpen_Click">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="ExpandedBtNotifBadge" Grid.Column="0" Width="28" Height="28" CornerRadius="8" Margin="0,0,9,0"
+                        Background="{DynamicResource NotchAccentSubtle}" VerticalAlignment="Center">
+                  <TextBlock x:Name="ExpandedBtNotifGlyph" Text="&#xE8BD;" FontFamily="{StaticResource IconFont}" FontSize="13"
+                             Foreground="{DynamicResource NotchAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                  <TextBlock x:Name="ExpandedBtNotifTitleText" Text="New Message" FontSize="11" FontWeight="SemiBold"
+                             Foreground="{DynamicResource NotchText}" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock x:Name="ExpandedBtNotifBodyText" Text="Tap to read full message" FontSize="10"
+                             Foreground="{DynamicResource NotchTextSub}" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                  <Button x:Name="ExpandedBtNotifCopyOtpBtn" Style="{StaticResource SuccessPill}" Content="Copy OTP" Padding="9,3.5" FontSize="10"
+                          Margin="0,0,5,0" Visibility="Collapsed" Click="ExpandedBtNotifCopyOtp_Click"/>
+                  <Button Style="{StaticResource AccentPill}" Content="View" Padding="9,3.5" FontSize="10"
+                          Margin="0,0,5,0" Click="ExpandedBtNotifOpenBtn_Click"/>
+                  <Button Style="{StaticResource PillBtn}" Content="×" Padding="7,3" FontSize="10.5"
+                          ToolTip="Dismiss" Click="ExpandedBtNotifDismiss_Click"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+
             <!-- ANIMATED TAB CONTENT HOST -->
-            <Grid x:Name="TabContentHost" Grid.Row="1" Margin="0,4,0,0">
+            <Grid x:Name="TabContentHost" Grid.Row="2" Margin="0,4,0,0">
               <Grid.RenderTransform>
                 <TranslateTransform x:Name="TabSlide"/>
               </Grid.RenderTransform>
@@ -1383,6 +1648,448 @@
                 </ScrollViewer>
               </StackPanel>
 
+              <!-- TAB 2B: BLUETOOTH HUB (NEARBY SCAN OR CONNECTED DEVICE DASHBOARD + CONTACTS) -->
+              <StackPanel x:Name="TabBodyBluetooth" Visibility="Collapsed">
+                <Border Style="{StaticResource Tile}" Margin="0,0,0,8">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Width="36" Height="36" CornerRadius="18" Margin="0,0,10,0"
+                            Background="{DynamicResource NotchAccentSubtle}" VerticalAlignment="Center">
+                      <TextBlock Text="&#xE702;" FontFamily="{StaticResource IconFont}" FontSize="15"
+                                 Foreground="{DynamicResource NotchAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                      <TextBlock Text="Bluetooth" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchText}"/>
+                      <TextBlock x:Name="BtStatusText" Text="Ready"
+                                 FontSize="10.5" Foreground="{DynamicResource NotchTextSub}" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                      <Button x:Name="BtSettingsBtn" Style="{StaticResource PillBtn}" Content="Pair New" Padding="10,4.5" FontSize="10.5"
+                              Margin="0,0,6,0" Visibility="Collapsed"
+                              ToolTip="Pair or connect another Bluetooth device in-app" Click="BtSettings_Click"/>
+                      <Button x:Name="BtScanBtn" Style="{StaticResource PillBtn}" Content="Scan" Padding="11,4.5" FontSize="10.5"
+                              Click="BtScan_Click"/>
+                    </StackPanel>
+                  </Grid>
+                </Border>
+
+                <!-- In-App Bluetooth Permission & Pairing Card (No PC Settings window) -->
+                <Border x:Name="BtPairingCard" Style="{StaticResource Tile}" Margin="0,0,0,8" Visibility="Collapsed"
+                        BorderBrush="{DynamicResource NotchAccent}">
+                  <StackPanel>
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <Border x:Name="BtPairBadge" Grid.Column="0" Width="32" Height="32" CornerRadius="9" Margin="0,0,10,0"
+                              Background="{DynamicResource NotchAccentSubtle}" VerticalAlignment="Top">
+                        <TextBlock x:Name="BtPairGlyph" Text="&#xE8D7;" FontFamily="{StaticResource IconFont}" FontSize="14"
+                                   Foreground="{DynamicResource NotchAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock x:Name="BtPairTitleText" Text="Bluetooth Permission" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource NotchText}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="BtPairMsgText" Text="Allow AiroNotch to pair with this device?" FontSize="10"
+                                   Foreground="{DynamicResource NotchTextSub}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                      </StackPanel>
+                    </Grid>
+
+                    <!-- Passkey / PIN Display -->
+                    <Border x:Name="BtPairPinBox" Margin="0,8,0,0" Padding="10,7" CornerRadius="8"
+                            Background="{DynamicResource NotchSurface}" BorderBrush="{DynamicResource NotchTileStroke}"
+                            BorderThickness="1" Visibility="Collapsed">
+                      <TextBlock x:Name="BtPairPinText" Text="000000" FontSize="20" FontWeight="Bold"
+                                 Foreground="{DynamicResource NotchAccent}" HorizontalAlignment="Center"
+                                 FontFamily="Consolas, Segoe UI"/>
+                    </Border>
+
+                    <!-- PIN Entry Box (ProvidePin) -->
+                    <Grid x:Name="BtPairInputGrid" Margin="0,8,0,0" Visibility="Collapsed">
+                      <TextBox x:Name="BtPairPinInput" Height="30" Padding="8,0" FontSize="11.5"
+                               Background="{DynamicResource NotchSurface}" Foreground="{DynamicResource NotchText}"
+                               CaretBrush="{DynamicResource NotchText}" BorderBrush="{DynamicResource NotchTileStroke}"
+                               BorderThickness="1" VerticalContentAlignment="Center"
+                               PreviewMouseLeftButtonDown="Input_PreviewMouseLeftButtonDown"
+                               GotFocus="Input_GotFocus" LostFocus="Input_LostFocus">
+                        <TextBox.Template>
+                          <ControlTemplate TargetType="TextBox">
+                            <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+                              <Grid Margin="8,0">
+                                <TextBlock x:Name="ph" Text="Enter pairing PIN (e.g. 0000)..." FontSize="10.5"
+                                           Foreground="{DynamicResource NotchTextMuted}" VerticalAlignment="Center"
+                                           IsHitTestVisible="False" Visibility="Collapsed"/>
+                                <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Focusable="False"/>
+                              </Grid>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                              <Trigger Property="Text" Value=""><Setter TargetName="ph" Property="Visibility" Value="Visible"/></Trigger>
+                              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource NotchAccent}"/></Trigger>
+                            </ControlTemplate.Triggers>
+                          </ControlTemplate>
+                        </TextBox.Template>
+                      </TextBox>
+                    </Grid>
+
+                    <StackPanel x:Name="BtPairBtnRow" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,9,0,0">
+                      <Button x:Name="BtPairCancelBtn" Style="{StaticResource PillBtn}" Content="Cancel" Padding="11,4.5" FontSize="10.5"
+                              Margin="0,0,6,0" Click="BtPairCancel_Click"/>
+                      <Button x:Name="BtPairRePairBtn" Style="{StaticResource PillBtn}" Content="Re-Pair" Padding="11,4.5" FontSize="10.5"
+                              Margin="0,0,6,0" Visibility="Collapsed" Click="BtPairRePair_Click"/>
+                      <Button x:Name="BtPairApproveBtn" Style="{StaticResource AccentPill}" Content="Allow &amp; Pair" Padding="12,4.5" FontSize="10.5"
+                              Click="BtPairApprove_Click"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <!-- Disconnected State: Nearby Bluetooth Devices -->
+                <Border x:Name="BtNearbyCard" Style="{StaticResource Tile}">
+                  <StackPanel>
+                    <TextBlock Text="Nearby Bluetooth" FontSize="11.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource NotchTextSub}" Margin="0,0,0,6"/>
+                    <TextBlock x:Name="BtNearbyEmptyText" Text="No nearby Bluetooth devices found. Tap Scan."
+                               FontSize="11" Foreground="{DynamicResource NotchTextMuted}" TextAlignment="Center" Padding="0,8"/>
+                    <ScrollViewer x:Name="BtNearbyScroll" MaxHeight="220" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                      <StackPanel x:Name="BtNearbyPanel"/>
+                    </ScrollViewer>
+                  </StackPanel>
+                </Border>
+
+                <!-- Connected State: Device Dashboard (Contacts · Messages · Notifications) -->
+                <StackPanel x:Name="BtDashboardPanel" Visibility="Collapsed">
+                  <WrapPanel x:Name="BtDeviceSelectorPanel" Margin="0,0,0,6" Visibility="Collapsed"/>
+
+                  <!-- Connected Device Hero Card (No Model/Address/Profile) -->
+                  <Border Style="{StaticResource Tile}" Margin="0,0,0,8">
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <Border x:Name="BtDashDeviceBadge" Grid.Column="0" Width="34" Height="34" CornerRadius="10" Margin="0,0,10,0"
+                              Background="{DynamicResource NotchSuccessSubtle}" VerticalAlignment="Center">
+                        <TextBlock x:Name="BtDashDeviceGlyph" Text="&#xE8EA;" FontFamily="{StaticResource IconFont}" FontSize="15"
+                                   Foreground="{DynamicResource NotchSuccess}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <TextBlock x:Name="BtDashNameText" Text="Connected Phone" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource NotchText}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="BtDashSubText" Text="Phone · Connected" FontSize="10"
+                                   Foreground="{DynamicResource NotchSuccess}" TextTrimming="CharacterEllipsis"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border x:Name="BtDashBatteryBadge" CornerRadius="8" Padding="8,4" Margin="0,0,6,0"
+                                Background="{DynamicResource NotchSuccessSubtle}" VerticalAlignment="Center" Visibility="Collapsed">
+                          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="BtDashBatteryIcon" Text="&#xE83F;" FontFamily="{StaticResource IconFont}" FontSize="11"
+                                       Foreground="{DynamicResource NotchSuccess}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <TextBlock x:Name="BtDashBatteryText" Text="100%" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource NotchSuccess}" VerticalAlignment="Center"/>
+                          </StackPanel>
+                        </Border>
+                        <Button x:Name="BtPermRepairBtn" Style="{StaticResource PillBtn}" Content="Repair" Padding="9,4" FontSize="10"
+                                ToolTip="Reconnect with Bluetooth permissions for Contacts, Messages, Calls &amp; Notifications"
+                                Click="BtPermRepair_Click"/>
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+
+                  <!-- Sub-Tabs: Recents · Contacts · Messages · Notifications -->
+                  <Border Background="{DynamicResource NotchChipBg}" CornerRadius="10" Padding="3" Margin="0,0,0,8">
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <RadioButton x:Name="BtSubRecentsBtn" Grid.Column="0" Style="{StaticResource SegmentPill}" Content="Recents"
+                                   FontSize="10.5" Padding="6,4.5" HorizontalAlignment="Stretch"
+                                   HorizontalContentAlignment="Center" GroupName="btSubTabs" Checked="BtSubTab_Checked"/>
+                      <RadioButton x:Name="BtSubContactsBtn" Grid.Column="1" Style="{StaticResource SegmentPill}" Content="Contacts"
+                                   IsChecked="True" FontSize="10.5" Padding="6,4.5" HorizontalAlignment="Stretch"
+                                   HorizontalContentAlignment="Center" GroupName="btSubTabs" Checked="BtSubTab_Checked"/>
+                      <RadioButton x:Name="BtSubMessagesBtn" Grid.Column="2" Style="{StaticResource SegmentPill}" Content="Messages"
+                                   FontSize="10.5" Padding="6,4.5" HorizontalAlignment="Stretch"
+                                   HorizontalContentAlignment="Center" GroupName="btSubTabs" Checked="BtSubTab_Checked"/>
+                      <RadioButton x:Name="BtSubNotifsBtn" Grid.Column="3" Style="{StaticResource SegmentPill}" Content="Notifications"
+                                   FontSize="10.5" Padding="6,4.5" HorizontalAlignment="Stretch"
+                                   HorizontalContentAlignment="Center" GroupName="btSubTabs" Checked="BtSubTab_Checked"/>
+                    </Grid>
+                  </Border>
+
+                  <!-- Full Message / Notification Reader Card (opens when user clicks any message/notification) -->
+                  <Border x:Name="BtMessageDetailCard" Style="{StaticResource Tile}" Margin="0,0,0,8" Visibility="Collapsed"
+                          BorderBrush="{DynamicResource NotchAccent}">
+                    <StackPanel>
+                      <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="Auto"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="BtDetailBadge" Grid.Column="0" Width="28" Height="28" CornerRadius="8" Margin="0,0,9,0"
+                                Background="{DynamicResource NotchAccentSubtle}" VerticalAlignment="Center">
+                          <TextBlock x:Name="BtDetailGlyph" Text="&#xE8BD;" FontFamily="{StaticResource IconFont}" FontSize="13"
+                                     Foreground="{DynamicResource NotchAccent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                          <TextBlock x:Name="BtDetailSenderText" Text="Message" FontSize="12" FontWeight="SemiBold"
+                                     Foreground="{DynamicResource NotchText}" TextTrimming="CharacterEllipsis"/>
+                          <TextBlock x:Name="BtDetailMetaText" Text="Messages · Now" FontSize="9.5"
+                                     Foreground="{DynamicResource NotchTextMuted}" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                        <Button Grid.Column="2" Style="{StaticResource PillBtn}" Content="×" Padding="8,3" FontSize="11"
+                                ToolTip="Close message reader" Click="BtDetailClose_Click"/>
+                      </Grid>
+
+                      <Border CornerRadius="8" Padding="9,7" Background="{DynamicResource NotchSurface}"
+                              BorderBrush="{DynamicResource NotchTileStroke}" BorderThickness="1">
+                        <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                          <TextBlock x:Name="BtDetailBodyText" Text="" FontSize="11" Foreground="{DynamicResource NotchText}"
+                                     TextWrapping="Wrap" LineHeight="16"/>
+                        </ScrollViewer>
+                      </Border>
+
+                      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                        <Button x:Name="BtDetailCopyBtn" Style="{StaticResource PillBtn}" Content="Copy" Padding="10,4" FontSize="10"
+                                Margin="0,0,6,0" Click="BtDetailCopy_Click"/>
+                        <Button x:Name="BtDetailCallBtn" Style="{StaticResource SuccessPill}" Content="Call" Padding="10,4" FontSize="10"
+                                Margin="0,0,6,0" Visibility="Collapsed" Click="BtDetailCall_Click"/>
+                        <Button x:Name="BtDetailReplyBtn" Style="{StaticResource AccentPill}" Content="Reply" Padding="11,4" FontSize="10"
+                                Click="BtDetailReply_Click"/>
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+
+                  <!-- SUB-TAB 1: CONTACTS & BLUETOOTH CALLING -->
+                  <Border x:Name="BtSubContacts" Style="{StaticResource Tile}">
+                    <StackPanel>
+                      <DockPanel Margin="0,0,0,7">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                          <Button x:Name="BtContactsRepairBtn" Style="{StaticResource PillBtn}" Content="Repair Permissions" Padding="8,3.5" FontSize="10"
+                                  Margin="0,0,5,0" Visibility="Collapsed"
+                                  ToolTip="Reconnect &amp; grant Contacts permission on your phone" Click="BtPermRepair_Click"/>
+                          <Button x:Name="BtSyncContactsBtn" Style="{StaticResource PillBtn}" Padding="9,3.5" FontSize="10"
+                                  ToolTip="Sync phone contacts" Click="BtSyncContacts_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                              <TextBlock x:Name="BtSyncContactsGlyph" Text="&#xE895;" FontFamily="{StaticResource IconFont}" FontSize="10"
+                                         Margin="0,0,4,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                <TextBlock.RenderTransform>
+                                  <RotateTransform x:Name="BtSyncContactsSpin"/>
+                                </TextBlock.RenderTransform>
+                              </TextBlock>
+                              <TextBlock x:Name="BtSyncContactsLabel" Text="Sync" VerticalAlignment="Center"/>
+                            </StackPanel>
+                          </Button>
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center">
+                          <TextBlock Text="Contacts &amp; Calling" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchText}"/>
+                          <TextBlock x:Name="BtContactsStatusText" Text="Tap Call on any contact or dial a number" FontSize="9.5"
+                                     Foreground="{DynamicResource NotchTextMuted}" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                      </DockPanel>
+
+                      <Grid Margin="0,0,0,7">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="6"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="BtContactSearchBox" Grid.Column="0" Height="29" FontSize="11"
+                                 Background="{DynamicResource NotchInputBg}" Foreground="{DynamicResource NotchText}"
+                                 CaretBrush="{DynamicResource NotchText}" BorderBrush="{DynamicResource NotchTileStroke}"
+                                 BorderThickness="1" VerticalContentAlignment="Center"
+                                 PreviewMouseLeftButtonDown="Input_PreviewMouseLeftButtonDown"
+                                 GotFocus="Input_GotFocus" LostFocus="Input_LostFocus"
+                                 TextChanged="BtContactSearch_Changed"
+                                 ToolTip="Search contacts or enter number to call over Bluetooth">
+                          <TextBox.Template>
+                            <ControlTemplate TargetType="TextBox">
+                              <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                      BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+                                <Grid Margin="9,0">
+                                  <TextBlock x:Name="ph" Text="Search contacts or enter number..." FontSize="10.5"
+                                             Foreground="{DynamicResource NotchTextMuted}" VerticalAlignment="Center" IsHitTestVisible="False"
+                                             Visibility="Collapsed"/>
+                                  <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Focusable="False"/>
+                                </Grid>
+                              </Border>
+                              <ControlTemplate.Triggers>
+                                <Trigger Property="Text" Value="">
+                                  <Setter TargetName="ph" Property="Visibility" Value="Visible"/>
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                  <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource NotchAccent}"/>
+                                </Trigger>
+                              </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                          </TextBox.Template>
+                        </TextBox>
+                        <Button Grid.Column="2" Style="{StaticResource SuccessPill}" Content="Call" Padding="12,5" FontSize="10.5"
+                                VerticalAlignment="Center" Click="BtDialNumber_Click"/>
+                      </Grid>
+
+                      <TextBlock x:Name="BtContactsEmptyText" Text="No contacts loaded yet. Tap Sync or Repair Permissions."
+                                 FontSize="10.5" Foreground="{DynamicResource NotchTextMuted}" TextAlignment="Center" Padding="0,6"/>
+                      <ScrollViewer x:Name="BtContactsScroll" MaxHeight="145" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="BtContactsPanel"/>
+                      </ScrollViewer>
+                    </StackPanel>
+                  </Border>
+
+                  <!-- SUB-TAB 1B: RECENT CALL LOGS (PBAP CCH) -->
+                  <Border x:Name="BtSubRecents" Style="{StaticResource Tile}" Visibility="Collapsed">
+                    <StackPanel>
+                      <DockPanel Margin="0,0,0,7">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                          <Button x:Name="BtRecentsRepairBtn" Style="{StaticResource PillBtn}" Content="Repair" Padding="8,3.5" FontSize="10"
+                                  Margin="0,0,5,0" Visibility="Collapsed" Click="BtPermRepair_Click"/>
+                          <Button x:Name="BtSyncRecentsBtn" Style="{StaticResource PillBtn}" Padding="9,3.5" FontSize="10"
+                                  ToolTip="Sync recent call history from phone" Click="BtSyncRecents_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                              <TextBlock x:Name="BtSyncRecentsGlyph" Text="&#xE895;" FontFamily="{StaticResource IconFont}" FontSize="10"
+                                         Margin="0,0,4,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                <TextBlock.RenderTransform>
+                                  <RotateTransform x:Name="BtSyncRecentsSpin"/>
+                                </TextBlock.RenderTransform>
+                              </TextBlock>
+                              <TextBlock x:Name="BtSyncRecentsLabel" Text="Sync" VerticalAlignment="Center"/>
+                            </StackPanel>
+                          </Button>
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center">
+                          <TextBlock Text="Recent Calls" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchText}"/>
+                          <TextBlock x:Name="BtRecentsStatusText" Text="Phone call history over Bluetooth" FontSize="9.5"
+                                     Foreground="{DynamicResource NotchTextMuted}" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                      </DockPanel>
+                      <TextBlock x:Name="BtRecentsEmptyText" Text="No recent calls synced yet. Tap Sync."
+                                 FontSize="10.5" Foreground="{DynamicResource NotchTextMuted}" TextAlignment="Center" Padding="0,6"/>
+                      <ScrollViewer x:Name="BtRecentsScroll" MaxHeight="185" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="BtRecentsPanel"/>
+                      </ScrollViewer>
+                    </StackPanel>
+                  </Border>
+
+                  <!-- SUB-TAB 2: MESSAGES (INSTANT READ + SEND OVER BLUETOOTH) -->
+                  <Border x:Name="BtSubMessages" Style="{StaticResource Tile}" Visibility="Collapsed">
+                    <StackPanel>
+                      <DockPanel Margin="0,0,0,7">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                          <Button x:Name="BtMsgsRepairBtn" Style="{StaticResource PillBtn}" Content="Repair" Padding="8,3.5" FontSize="10"
+                                  Margin="0,0,5,0" Visibility="Collapsed" Click="BtPermRepair_Click"/>
+                          <Button x:Name="BtSyncMessagesBtn" Style="{StaticResource PillBtn}" Padding="9,3.5" FontSize="10"
+                                  ToolTip="Sync phone messages" Click="BtSyncMessages_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                              <TextBlock x:Name="BtSyncMessagesGlyph" Text="&#xE895;" FontFamily="{StaticResource IconFont}" FontSize="10"
+                                         Margin="0,0,4,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                <TextBlock.RenderTransform>
+                                  <RotateTransform x:Name="BtSyncMessagesSpin"/>
+                                </TextBlock.RenderTransform>
+                              </TextBlock>
+                              <TextBlock x:Name="BtSyncMessagesLabel" Text="Sync" VerticalAlignment="Center"/>
+                            </StackPanel>
+                          </Button>
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center">
+                          <TextBlock Text="Messages" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchText}"/>
+                          <TextBlock x:Name="BtMessagesStatusText" Text="Instant phone messages &amp; SMS" FontSize="9.5"
+                                     Foreground="{DynamicResource NotchTextMuted}" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                      </DockPanel>
+
+                      <Grid Margin="0,0,0,7">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="105"/>
+                          <ColumnDefinition Width="5"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="5"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="BtMsgToBox" Grid.Column="0" Height="28" FontSize="10.5"
+                                 Background="{DynamicResource NotchInputBg}" Foreground="{DynamicResource NotchText}"
+                                 CaretBrush="{DynamicResource NotchText}" BorderBrush="{DynamicResource NotchTileStroke}"
+                                 BorderThickness="1" VerticalContentAlignment="Center"
+                                 PreviewMouseLeftButtonDown="Input_PreviewMouseLeftButtonDown"
+                                 GotFocus="Input_GotFocus" LostFocus="Input_LostFocus">
+                          <TextBox.Template>
+                            <ControlTemplate TargetType="TextBox">
+                              <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                      BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+                                <Grid Margin="8,0">
+                                  <TextBlock x:Name="ph" Text="Phone number" FontSize="10" Foreground="{DynamicResource NotchTextMuted}"
+                                             VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
+                                  <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Focusable="False"/>
+                                </Grid>
+                              </Border>
+                              <ControlTemplate.Triggers>
+                                <Trigger Property="Text" Value=""><Setter TargetName="ph" Property="Visibility" Value="Visible"/></Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource NotchAccent}"/></Trigger>
+                              </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                          </TextBox.Template>
+                        </TextBox>
+                        <TextBox x:Name="BtMsgBodyBox" Grid.Column="2" Height="28" FontSize="10.5"
+                                 Background="{DynamicResource NotchInputBg}" Foreground="{DynamicResource NotchText}"
+                                 CaretBrush="{DynamicResource NotchText}" BorderBrush="{DynamicResource NotchTileStroke}"
+                                 BorderThickness="1" VerticalContentAlignment="Center"
+                                 PreviewMouseLeftButtonDown="Input_PreviewMouseLeftButtonDown"
+                                 GotFocus="Input_GotFocus" LostFocus="Input_LostFocus">
+                          <TextBox.Template>
+                            <ControlTemplate TargetType="TextBox">
+                              <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                      BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+                                <Grid Margin="8,0">
+                                  <TextBlock x:Name="ph" Text="Type message..." FontSize="10" Foreground="{DynamicResource NotchTextMuted}"
+                                             VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
+                                  <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Focusable="False"/>
+                                </Grid>
+                              </Border>
+                              <ControlTemplate.Triggers>
+                                <Trigger Property="Text" Value=""><Setter TargetName="ph" Property="Visibility" Value="Visible"/></Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource NotchAccent}"/></Trigger>
+                              </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                          </TextBox.Template>
+                        </TextBox>
+                        <Button Grid.Column="4" Style="{StaticResource AccentPill}" Content="Send" Padding="11,4.5" FontSize="10.5"
+                                VerticalAlignment="Center" Click="BtMsgSend_Click"/>
+                      </Grid>
+
+                      <TextBlock x:Name="BtMessagesEmptyText" Text="No messages yet. Incoming messages appear automatically."
+                                 FontSize="10.5" Foreground="{DynamicResource NotchTextMuted}" TextAlignment="Center" Padding="0,6"/>
+                      <ScrollViewer x:Name="BtMessagesScroll" MaxHeight="145" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="BtMessagesPanel"/>
+                      </ScrollViewer>
+                    </StackPanel>
+                  </Border>
+
+                  <!-- SUB-TAB 3: LAST 4 NOTIFICATIONS -->
+                  <Border x:Name="BtSubNotifications" Style="{StaticResource Tile}" Visibility="Collapsed">
+                    <StackPanel>
+                      <DockPanel Margin="0,0,0,7">
+                        <Button x:Name="BtNotifClearBtn" DockPanel.Dock="Right" Style="{StaticResource PillBtn}" Content="Clear" Padding="9,3.5"
+                                FontSize="10" Click="BtNotifsClear_Click"/>
+                        <StackPanel VerticalAlignment="Center">
+                          <TextBlock Text="Notifications (Last 4)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchText}"/>
+                          <TextBlock Text="Live phone notifications shown in the notch" FontSize="9.5" Foreground="{DynamicResource NotchTextMuted}"/>
+                        </StackPanel>
+                      </DockPanel>
+                      <TextBlock x:Name="BtNotifsEmptyText" Text="No notifications yet. Enable Share System Notifications on your phone."
+                                 FontSize="10.5" Foreground="{DynamicResource NotchTextMuted}" TextAlignment="Center" Padding="0,8"/>
+                      <StackPanel x:Name="BtNotifsPanel"/>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+              </StackPanel>
+
               <!-- TAB 3: WI-FI CLIPBOARD HUB (Self-Contained Android Web + iPhone ↔ PC Clipboard) -->
               <StackPanel x:Name="TabBodyClipboard" Visibility="Collapsed">
                 <Border Style="{StaticResource Tile}" Margin="0,0,0,8">
@@ -1476,8 +2183,27 @@
                 </Border>
               </StackPanel>
 
-              <!-- TAB 4: MEDIA CONTROLS -->
+              <!-- TAB 4: MEDIA CONTROLS (PC + IPHONE & ANDROID BLUETOOTH MEDIA) -->
               <StackPanel x:Name="TabBodyMedia" Visibility="Collapsed">
+                <Border x:Name="MediaPhoneBar" Style="{StaticResource Tile}" Padding="10,7" Margin="0,0,0,8" Visibility="Collapsed">
+                  <DockPanel>
+                    <Button x:Name="MediaPhoneAudioBtn" DockPanel.Dock="Right" Style="{StaticResource PillBtn}" Padding="10,4" FontSize="10"
+                            Content="Phone Audio" Visibility="Collapsed"
+                            ToolTip="Stream connected Android / iPhone media audio to PC speakers over Bluetooth"
+                            Click="MediaPhoneAudio_Click"/>
+                    <Border Background="{DynamicResource NotchChipBg}" CornerRadius="9" Padding="2.5" HorizontalAlignment="Left">
+                      <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="MediaSrcAutoBtn" Style="{StaticResource SegmentPill}" Content="Auto"
+                                     IsChecked="True" FontSize="10" Padding="9,3.5" GroupName="mediaSrc" Checked="MediaSrc_Checked"/>
+                        <RadioButton x:Name="MediaSrcPcBtn" Style="{StaticResource SegmentPill}" Content="PC"
+                                     FontSize="10" Padding="9,3.5" GroupName="mediaSrc" Checked="MediaSrc_Checked"/>
+                        <RadioButton x:Name="MediaSrcPhoneBtn" Style="{StaticResource SegmentPill}" Content="Phone"
+                                     FontSize="10" Padding="9,3.5" GroupName="mediaSrc" Checked="MediaSrc_Checked"/>
+                      </StackPanel>
+                    </Border>
+                  </DockPanel>
+                </Border>
+
                 <Border Style="{StaticResource Tile}" Margin="0,0,0,8">
                   <DockPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -1538,7 +2264,7 @@
                                Foreground="{DynamicResource NotchTextSub}" Margin="0,0,0,8"/>
                     <UniformGrid Rows="1" HorizontalAlignment="Stretch">
                       <Button Style="{StaticResource CircleControlBtn}" Tag="&#xE892;" Content="Previous" Click="MediaPrev_Click"/>
-                      <Button Style="{StaticResource CircleControlBtn}" Tag="&#xE768;" Content="Play/Pause"
+                      <Button x:Name="MediaBottomPlayBtn" Style="{StaticResource CircleControlBtn}" Tag="&#xE768;" Content="Play/Pause"
                               Background="{DynamicResource NotchAccentSubtle}" Foreground="{DynamicResource NotchAccent}"
                               Click="MediaPlayPause_Click"/>
                       <Button Style="{StaticResource CircleControlBtn}" Tag="&#xE893;" Content="Next" Click="MediaNext_Click"/>
@@ -1627,7 +2353,8 @@
               </StackPanel>
 
               <!-- TAB 6: SETTINGS & QUICK ACTIONS -->
-              <StackPanel x:Name="TabBodyTools" Visibility="Collapsed">
+              <ScrollViewer x:Name="TabBodyTools" MaxHeight="510" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+              <StackPanel>
                 <!-- Island Themes & Clock Format -->
                 <Border Style="{StaticResource Tile}" Margin="0,0,0,8">
                   <StackPanel>
@@ -1744,6 +2471,27 @@
                   </StackPanel>
                 </Border>
 
+                <!-- Plugins & Device Protocols -->
+                <Border x:Name="IslandPluginsCard" Style="{StaticResource Tile}" Margin="0,0,0,8">
+                  <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Style="{StaticResource PillBtn}" Content="+ Install" Padding="10,4" FontSize="10.5"
+                                Margin="0,0,5,0" ToolTip="Install plugin from .zip archive" Click="IslandPluginInstall_Click"/>
+                        <Button Style="{StaticResource PillBtn}" Content="Folder" Padding="10,4" FontSize="10.5"
+                                ToolTip="Open user plugins folder" Click="IslandPluginFolder_Click"/>
+                      </StackPanel>
+                      <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="Plugins &amp; Protocols" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource NotchText}"/>
+                        <TextBlock Text="Xiaomi · Huawei · realme · OPPO · vivo · Custom" FontSize="10" Foreground="{DynamicResource NotchTextSub}" Margin="0,1,0,0"/>
+                      </StackPanel>
+                    </DockPanel>
+                    <TextBlock x:Name="IslandPluginsEmptyText" Text="No plugins found." FontSize="10.5"
+                               Foreground="{DynamicResource NotchTextMuted}" TextAlignment="Center" Padding="0,6" Visibility="Collapsed"/>
+                    <StackPanel x:Name="IslandPluginsPanel"/>
+                  </StackPanel>
+                </Border>
+
                 <!-- AirDrop Behavior Controls -->
                 <Border Style="{StaticResource Tile}" Margin="0,0,0,8">
                   <StackPanel>
@@ -1770,6 +2518,73 @@
                   </StackPanel>
                 </Border>
 
+                <!-- Service Repair & Recovery -->
+                <Border Style="{StaticResource Tile}" Margin="0,0,0,8">
+                  <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                      <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="Service Repair &amp; Recovery" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource NotchText}"/>
+                        <TextBlock x:Name="IslandRepairStatusText" Text="Restart Bluetooth, Wi-Fi, or all services live"
+                                   FontSize="10" Foreground="{DynamicResource NotchTextSub}" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+                      </StackPanel>
+                    </DockPanel>
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="6"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="6"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <Button Grid.Column="0" Height="32" Cursor="Hand" Click="RepairBluetooth_Click"
+                              Background="{DynamicResource NotchChipBg}" Foreground="{DynamicResource NotchText}"
+                              FontSize="10.5" FontWeight="SemiBold" BorderThickness="0">
+                        <Button.Template>
+                          <ControlTemplate TargetType="Button">
+                            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="8,0">
+                              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Opacity" Value="0.85"/></Trigger>
+                            </ControlTemplate.Triggers>
+                          </ControlTemplate>
+                        </Button.Template>
+                        Repair Bluetooth
+                      </Button>
+                      <Button Grid.Column="2" Height="32" Cursor="Hand" Click="RepairWifi_Click"
+                              Background="{DynamicResource NotchChipBg}" Foreground="{DynamicResource NotchText}"
+                              FontSize="10.5" FontWeight="SemiBold" BorderThickness="0">
+                        <Button.Template>
+                          <ControlTemplate TargetType="Button">
+                            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="8,0">
+                              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Opacity" Value="0.85"/></Trigger>
+                            </ControlTemplate.Triggers>
+                          </ControlTemplate>
+                        </Button.Template>
+                        Repair Wi-Fi
+                      </Button>
+                      <Button Grid.Column="4" Height="32" Cursor="Hand" Click="FullRepair_Click"
+                              Background="{DynamicResource NotchAccentSubtle}" Foreground="{DynamicResource NotchAccent}"
+                              FontSize="10.5" FontWeight="SemiBold" BorderThickness="0">
+                        <Button.Template>
+                          <ControlTemplate TargetType="Button">
+                            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="8,0">
+                              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Opacity" Value="0.85"/></Trigger>
+                            </ControlTemplate.Triggers>
+                          </ControlTemplate>
+                        </Button.Template>
+                        Full Repair
+                      </Button>
+                    </Grid>
+                  </StackPanel>
+                </Border>
+
                 <Border Style="{StaticResource Tile}">
                   <WrapPanel HorizontalAlignment="Center">
                     <Button Style="{StaticResource CircleControlBtn}" Tag="&#xE9D9;" Content="HW Check"
@@ -1784,6 +2599,7 @@
                   </WrapPanel>
                 </Border>
               </StackPanel>
+              </ScrollViewer>
 
               <!-- TAB 7: ABOUT ME & DEVELOPER -->
               <StackPanel x:Name="TabBodyAbout" Visibility="Collapsed">
@@ -1803,7 +2619,7 @@
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                           <TextBlock Text="AiroNotch" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchText}"/>
                           <Border Background="{DynamicResource NotchAccentSubtle}" CornerRadius="6" Padding="6,1.5" Margin="7,0,0,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="IslandAboutVersionText" Text="v0.1.20" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchAccent}"/>
+                            <TextBlock x:Name="IslandAboutVersionText" Text="v0.1.21" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource NotchAccent}"/>
                           </Border>
                         </StackPanel>
                         <TextBlock Text="GPL-3.0 · Local AirDrop, Quick Share &amp; Mirroring" FontSize="10" Foreground="{DynamicResource NotchTextMuted}"/>
@@ -1906,7 +2722,7 @@
             </Grid>
 
             <!-- BOTTOM-CENTER COLLAPSE TO SMALL ISLAND BAR -->
-            <Button x:Name="BottomCollapseBtn" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center"
+            <Button x:Name="BottomCollapseBtn" Grid.Row="3" HorizontalAlignment="Center" VerticalAlignment="Center"
                     Margin="0,7,0,0" Width="96" Height="16" Cursor="Hand" Focusable="False"
                     ToolTip="Collapse to relaxed small island" Click="CollapseToCompact_Click">
               <Button.Template>

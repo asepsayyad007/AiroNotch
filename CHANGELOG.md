@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.21
+### Built-In Bluetooth Phone Hub, Live Calls, Messages, Recents, Mobile Battery, OTP Extractor & Phone Media
+- **Real-Time Bluetooth Hub & In-App Pairing (`BluetoothHubService`, `BluetoothPairingService`):** Scans active nearby devices using live BLE RSSI & AEP discovery (filtering offline cached entries), connects and pairs completely **in-app** without redirecting to Windows Settings, and notifies on device connect/disconnect.
+- **Hands-Free Bluetooth Calling (`BluetoothHfpClient`, `BluetoothCallService`):** Maintains a persistent HFP `1.7` Service Level Connection (`ATD` dialing, `AT+CHUP` hangup, `+CIEV` call state events) with live interactive Dynamic Island call cards (`Answer`, `Decline / End`, `Mute`).
+- **Recents, Contacts, Messages & Live Notifications (`BluetoothPbapClient`, `BluetoothMapClient`, `AppleAncsService`):** Syncs phonebook contacts (`telecom/pb.vcf`) and recent call history (`telecom/cch.vcf` — `Incoming`, `Outgoing`, `Missed`) over single-session PBAP OBEX with per-entry `Message` & `Call` actions and animated sync indicators; adds Bluetooth MAP SMS inbox/outbox + ANCS notifications (Last 4) with click-to-read full viewer & reply.
+- **Live Mobile Battery & Dynamic Alert Badges:** Reads real-time Windows PnP (`cfgmgr32.dll`) + BLE GATT (`0x2A19`–`0x2A1B`) phone battery percentages into the Relaxed Island and Expanded Header (filtering `+1%` calibration drift to avoid false charging badges), plus dynamic non-permanent **Missed Call** & **Unread Message** alert icons that clear once viewed.
+- **Instant OTP Extractor (`OtpExtractor`):** Automatically extracts `4–8` digit verification codes from incoming phone SMS/notifications into a dedicated **10-second auto-close** notch card with 1-click Copy.
+- **Cross-Platform Phone Media (`BluetoothPhoneMediaService`):** Adds Apple Media Service (`AMS` over BLE) live player/track controls alongside universal **Android & iPhone `Phone Audio`** (`AudioPlaybackConnection` / A2DP Sink) speaker streaming and an `Auto | PC | Phone` selector right inside the **Media** tab (plus `/api/media` LAN webhook).
+- **Quick Share & Plugin Extensibility (`PluginHost`, `PhoneLinkCleaner`):** Fixes mobile <-> PC Google Quick Share PIN handshakes, adds built-in plugin hosting in Settings, and offers an optional 1-click Phone Link cleanup dialog at startup so Bluetooth calls/notifications connect cleanly.
+
 ## v0.1.20
 ### Start on Windows Startup, Installer Quick Start Guide & Clipboard Last-5 Layout Fix
 - **Start on Windows Startup (`Settings`):** Added **Start on Windows startup** toggle in Dynamic Island Settings (`StartOnWindowsStartup`, `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AiroNotch`) so AiroNotch can launch automatically on sign-in.

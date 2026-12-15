@@ -81,10 +81,11 @@ public sealed class PeerDevice : INotifyPropertyChanged
     public bool ShowProgress => Busy && _progress >= 1.0;
 
     public bool IsQuickShare => string.Equals(Protocol, "quickshare", StringComparison.OrdinalIgnoreCase);
-    public string ProtocolBadge => IsQuickShare ? "Quick Share" : "AirDrop";
+    public bool IsPlugin => Protocol.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase);
+    public string ProtocolBadge => IsQuickShare ? "Quick Share" : (IsPlugin ? Protocol["plugin:".Length..] : "AirDrop");
     public DateTime StaleSince { get; private set; }
     public DateTime StatusHoldUntilUtc { get; private set; }
-    public string Subtitle => string.IsNullOrWhiteSpace(Model) ? (IsQuickShare ? "Google Quick Share" : "Apple AirDrop") : Model;
+    public string Subtitle => string.IsNullOrWhiteSpace(Model) ? (IsQuickShare ? "Google Quick Share" : (IsPlugin ? ProtocolBadge : "Apple AirDrop")) : Model;
 
     public void SetStickyStatus(string status, TimeSpan holdDuration)
     {

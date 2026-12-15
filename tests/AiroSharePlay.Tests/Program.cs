@@ -874,6 +874,60 @@ try
     Check(addedRun && isRunOn && removedRun && isRunOff &&
           SettingsStore.BuildStartupRunCommand(@"C:\App\AiroNotch.exe") == "\"C:\\App\\AiroNotch.exe\"",
         "SettingsStore.ApplyWindowsStartup toggles HKCU Run key cleanly");
+
+    // 7c. PluginHost discovery, built-in Bluetooth/OEM plugins & install/uninstall
+    var plgTmp = Path.Combine(Path.GetTempPath(), $"aironotch-plgtest-{Guid.NewGuid():N}");
+    try
+    {
+        using var ph = new AiroSharePlay.Core.Plugins.PluginHost(
+            userPluginsDir: Path.Combine(plgTmp, "user"),
+            dataRootDir: Path.Combine(plgTmp, "data"));
+        var plgSettings = new AppSettings();
+        ph.ReloadCatalog(plgSettings);
+        var builtIns = ph.ListPlugins();
+        Check(!builtIns.Any(p => p.Id == "bluetooth-obex") &&
+              !builtIns.Any(p => p.Id == "bluetooth-calls") &&
+              builtIns.Any(p => p.Id == "mta-oem-share" && p.Brands.Contains("Xiaomi") && p.Brands.Contains("Huawei") && p.Brands.Contains("realme")),
+            "PluginHost contains OEM Share plugin only (Bluetooth is now a built-in core feature)");
+
+        var btParsed = BluetoothHubService.ParseDeviceListJson(
+            """[{"id":"bt1","name":"Asep iPhone","kind":"Phone","supportsCalls":true,"connected":true},{"id":"bt2","name":"AirPods","kind":"Audio","supportsCalls":false,"connected":false}]""");
+        Check(btParsed.Count == 2 && btParsed[0].Name == "Asep iPhone" && btParsed[0].SupportsCalls && btParsed[1].Kind == "Audio",
+            "BluetoothHubService parses paired Bluetooth phones & audio devices cleanly");
+
+        var btCalls = new BluetoothCallService();
+        int callEvents = 0;
+        btCalls.CallChanged += _ => Interlocked.Increment(ref callEvents);
+        btCalls.UpdateFromPlugin(new AiroSharePlay.Core.Plugins.PluginCallRecord(
+            "bluetooth-calls", "c1", "Asep iPhone", "+919325586806", "iPhone",
+            AiroSharePlay.Core.Plugins.PluginCallState.Incoming, false, DateTimeOffset.UtcNow));
+        bool wasIncoming = btCalls.CurrentCall?.State == AiroSharePlay.Core.Plugins.PluginCallState.Incoming;
+        btCalls.Answer(ph);
+        bool isActive = btCalls.CurrentCall?.State == AiroSharePlay.Core.Plugins.PluginCallState.Active;
+        bool mutedNow = btCalls.ToggleMute(ph);
+        btCalls.Hangup(ph);
+        Check(wasIncoming && isActive && mutedNow && btCalls.CurrentCall is null && callEvents >= 4 &&
+              BluetoothCallService.SanitizePhoneNumber(" +91 93255-86806 ") == "+919325586806",
+            "BluetoothCallService manages Incoming -> Answer -> Mute -> Hangup transitions cleanly");
+
+        var customSrc = Path.Combine(plgTmp, "src-custom");
+        Directory.CreateDirectory(customSrc);
+        File.WriteAllText(Path.Combine(customSrc, "plugin.json"),
+            """{"id":"test-oem","name":"Test OEM","version":"0.1.0","category":"sharing","brands":["OnePlus"],"executable":"run.ps1"}""");
+        File.WriteAllText(Path.Combine(customSrc, "run.ps1"), "exit 0");
+        var (instOk, _, instMan) = ph.InstallFromFolderOrZip(customSrc);
+        ph.ReloadCatalog(plgSettings);
+        bool listedCustom = ph.ListPlugins().Any(p => p.Id == "test-oem" && !p.IsBuiltIn);
+        bool uninstOk = ph.UninstallPlugin("test-oem");
+        bool goneAfterUninst = !ph.ListPlugins().Any(p => p.Id == "test-oem");
+        Check(instOk && instMan?.Id == "test-oem" && listedCustom && uninstOk && goneAfterUninst &&
+              AiroSharePlay.Core.Plugins.PluginManifest.SanitizeId(" My_Plugin! ") == "my_plugin",
+            "PluginHost installs, reloads, and uninstalls user plugins cleanly");
+    }
+    finally
+    {
+        try { Directory.Delete(plgTmp, true); } catch { }
+    }
 }
 finally
 {
@@ -975,6 +1029,183 @@ try
           tBrowserFallback == "Brave Audio" &&
           tNative == "Midnight City",
         "ActiveMediaDetector uses SMTC track metadata and prevents browser tab switching from replacing song title");
+
+    // Apple ANCS protocol & CallTracker checks
+    var nsPacket = new byte[] { 0, AncsProtocol.FlagPositiveAction | AncsProtocol.FlagNegativeAction, AncsProtocol.CatIncomingCall, 1, 0x2A, 0x00, 0x00, 0x00 };
+    var parsedNs = AncsProtocol.ParseNotificationSource(nsPacket);
+    var (getAttrPayload, expectedAttrs) = AncsProtocol.BuildGetAttributes(42, AncsProtocol.FlagPositiveAction | AncsProtocol.FlagNegativeAction);
+    var actAnswer = AncsProtocol.BuildPerformAction(42, AncsProtocol.ActionPositive);
+    Check(parsedNs is { Uid: 42, CategoryId: AncsProtocol.CatIncomingCall, HasPositiveAction: true, HasNegativeAction: true } &&
+          expectedAttrs.Length == 7 &&
+          getAttrPayload[0] == AncsProtocol.CmdGetNotificationAttributes &&
+          actAnswer.Length == 6 && actAnswer[5] == AncsProtocol.ActionPositive,
+        "AncsProtocol parses Notification Source and builds GetAttributes / PerformAction commands");
+
+    var tracker = new AncsCallTracker();
+    var ringRec = tracker.OnNotification(parsedNs!.Value, "Asep's iPhone");
+    var assembler = new AncsDataSourceAssembler();
+    assembler.Expect(42, [AncsProtocol.AttrAppId, AncsProtocol.AttrTitle]);
+    using var dsMs = new MemoryStream();
+    dsMs.WriteByte(0);
+    dsMs.Write([0x2A, 0x00, 0x00, 0x00]);
+    dsMs.WriteByte(AncsProtocol.AttrAppId);
+    dsMs.Write([21, 0]);
+    dsMs.Write(Encoding.UTF8.GetBytes("com.apple.mobilephone"));
+    dsMs.WriteByte(AncsProtocol.AttrTitle);
+    dsMs.Write([4, 0]);
+    dsMs.Write(Encoding.UTF8.GetBytes("Alex"));
+    var dsBytes = dsMs.ToArray();
+    // Feed in 2 chunks to verify fragmented reassembly
+    Check(assembler.Feed(dsBytes.AsSpan(0, 10)) is null, "AncsDataSourceAssembler buffers incomplete fragments");
+    var details = assembler.Feed(dsBytes.AsSpan(10));
+    var namedRing = details is not null ? tracker.OnDetails(details) : null;
+    var activeRec = tracker.OnNotification(new AncsNotificationHeader(AncsProtocol.EventAdded, 0, AncsProtocol.CatActiveCall, 1, 99), "Asep's iPhone");
+    var endRec = tracker.OnNotification(new AncsNotificationHeader(AncsProtocol.EventRemoved, 0, AncsProtocol.CatActiveCall, 0, 99), "Asep's iPhone");
+    Check(ringRec?.State == AiroSharePlay.Core.Plugins.PluginCallState.Incoming &&
+          namedRing?.CallerName == "Alex" &&
+          activeRec?.State == AiroSharePlay.Core.Plugins.PluginCallState.Active &&
+          endRec?.State == AiroSharePlay.Core.Plugins.PluginCallState.Idle,
+        "AncsCallTracker reconstructs Ringing -> CallerName -> Active -> Ended lifecycle");
+
+    var sampleVcf = "BEGIN:VCARD\nVERSION:3.0\nFN:Asep Mobile\nTEL;TYPE=CELL:+91 98765 43210\nEND:VCARD\n";
+    var vcfParsed = BluetoothContactsStore.ParseVcfContacts(sampleVcf);
+    Check(vcfParsed.Count == 1 && vcfParsed[0].Name == "Asep Mobile" && vcfParsed[0].Phone == "+919876543210",
+        "BluetoothContactsStore parses PBAP vCard contacts cleanly");
+
+    var bmsg = BluetoothMessagesStore.BuildBmsgPayload("+919876543210", "Hello from AiroNotch");
+    var sampleListing = "<MAP-msg-listing version=\"1.0\"><msg handle=\"1001\" subject=\"Hey!\" sender_name=\"Asep\" sender_addressing=\"+919876543210\" datetime=\"20261215T190000\"/></MAP-msg-listing>";
+    var mapMsgs = BluetoothMessagesStore.ParseMapListingXml(sampleListing);
+    Check(bmsg.Contains("BEGIN:BMSG", StringComparison.Ordinal) && bmsg.Contains("TEL:+919876543210", StringComparison.Ordinal) &&
+          bmsg.Contains("Hello from AiroNotch", StringComparison.Ordinal) &&
+          mapMsgs.Count == 1 && mapMsgs[0].Sender == "Asep" && mapMsgs[0].Body == "Hey!",
+        "BluetoothMessagesStore builds MAP BMSG outbox payloads and parses inbox listings");
+
+    var btPhone = new BluetoothDeviceItem("id1", "Asep's iPhone", "Phone", true, true, 42, "78:A7:C7:A2:A5:B0", 0x78A7C7A2A5B0UL);
+    var btAudio = new BluetoothDeviceItem("id2", "Leaf Bass Pro", "Audio", false, true, 90, "11:22:33:44:55:66", 0x112233445566UL);
+    var btPhoneBleOnly = btPhone with { Id = "id1-ble", Transport = "Bluetooth LE" };
+    Check(BluetoothHubService.ComputeDisconnectedDevices([btPhone, btAudio], [btPhoneBleOnly]).Select(d => d.Name).SequenceEqual(["Leaf Bass Pro"]) &&
+          BluetoothHubService.ComputeDisconnectedDevices([btPhone], [btPhoneBleOnly]).Count == 0 &&
+          BluetoothHubService.ComputeDisconnectedDevices([], [btPhone]).Count == 0 &&
+          BluetoothHubService.ComputeConnectedDevices([btAudio], [btAudio, btPhone]).Select(d => d.Name).SequenceEqual(["Asep's iPhone"]),
+        "BluetoothHubService detects disconnected and newly connected devices cleanly across transports");
+
+    using var pairingSvc = new BluetoothPairingService();
+    pairingSvc.BeginRequest(new BtPairingTarget("bt-1", "Asep's iPhone", "Phone", 0x78A7C7A2A5B0UL, IsPaired: false));
+    Check(pairingSvc.State.Stage == BtPairingStage.RequestingPermission &&
+          pairingSvc.State.Title.Contains("Pair", StringComparison.Ordinal) &&
+          !pairingSvc.State.AllowRePair,
+        "BluetoothPairingService asks for in-app permission before pairing an unpaired device");
+    pairingSvc.RespondToPrompt(accept: false);
+    Check(pairingSvc.State.Stage == BtPairingStage.Idle,
+        "BluetoothPairingService cancels cleanly when permission is declined");
+    pairingSvc.BeginRequest(new BtPairingTarget("bt-2", "Redmi 9A", "Phone", 0x112233445566UL, IsPaired: true), isPermissionRepair: true);
+    Check(pairingSvc.State.Stage == BtPairingStage.RequestingPermission &&
+          pairingSvc.State.IsPermissionRepair &&
+          pairingSvc.State.AllowRePair &&
+          BluetoothPairingService.NativeDeviceInfoStructSize == 560 &&
+          BluetoothHubService.NativeSearchParamsStructSize == (IntPtr.Size == 8 ? 40 : 32) &&
+          BluetoothPairingService.FormatPairingStatus(Windows.Devices.Enumeration.DevicePairingResultStatus.AuthenticationFailure).Contains("Passkey", StringComparison.Ordinal),
+        "BluetoothPairingService & BluetoothHubService expose in-app permission repair, Re-Pair option, and exact Win32 struct layouts");
+
+    var batTracker = new MobileBatteryTracker();
+    var t0 = DateTime.UtcNow;
+    var sInit = batTracker.RecordSample("Asep's iPhone", 82, null, t0);
+    var sDrift = batTracker.RecordSample("Asep's iPhone", 83, null, t0.AddSeconds(10));
+    var sRise = batTracker.RecordSample("Asep's iPhone", 84, null, t0.AddSeconds(40));
+    var sGain = batTracker.RecordSample("Asep's iPhone", 86, null, t0.AddSeconds(70));
+    var sDrop = batTracker.RecordSample("Asep's iPhone", 85, null, t0.AddMinutes(3));
+    var sHw = batTracker.RecordSample("Pixel 9", 62, true, t0);
+    Check(!sInit.IsCharging &&
+          !sDrift.IsCharging &&
+          sRise.IsCharging && sRise.JustStartedCharging && sRise.ChargeDelta == 2 &&
+          sGain.IsCharging && !sGain.JustStartedCharging && sGain.TickedUpWhileCharging && sGain.ChargeDelta == 4 &&
+          !sDrop.IsCharging && sDrop.ChargeDelta == 0 &&
+          sHw.IsCharging && sHw.JustStartedCharging &&
+          !BluetoothHubService.IsLiveSignalStrength(0) &&
+          !BluetoothHubService.IsLiveSignalStrength(-128) &&
+          !BluetoothHubService.IsLiveSignalStrength(null) &&
+          BluetoothHubService.IsLiveSignalStrength(-60) &&
+          BluetoothHubService.IsLiveSignalStrength(-95),
+        "MobileBatteryTracker ignores +1% calibration drift, confirms +2% sustained rise & HW charging, and rejects sentinel RSSI");
+
+    var mapStore = new BluetoothMessagesStore();
+    mapStore.AddIncomingFromNotification("Zoya", "Hey, reached home", "Messages", "ancs-99");
+    var todayXml = $"""<MAP-msg-listing version="1.0"><msg handle="1" subject="OTP 1234" datetime="{DateTime.Today:yyyyMMdd}T103000" sender_name="Bank" read="no"/><msg handle="2" subject="Old promo" datetime="20250101T090000" sender_name="Promo" read="no"/></MAP-msg-listing>""";
+    var parsedMap = BluetoothMessagesStore.ParseMapListingXml(todayXml);
+    Check(mapStore.UnreadCount == 1 && parsedMap.Count == 2 && parsedMap[0].IsUnread && !parsedMap[1].IsUnread,
+        "BluetoothMessagesStore tracks live/recent unread counts while ignoring stale multi-day unread items");
+    mapStore.MarkAllRead();
+    Check(mapStore.UnreadCount == 0,
+        "BluetoothMessagesStore.MarkAllRead clears unread badge count cleanly");
+
+    Check(OtpExtractor.TryExtract("Bank SMS", "Your OTP is 482910 for login.", "Messages")?.Code == "482910" &&
+          OtpExtractor.TryExtract("Google", "G-918273 is your Google verification code.", "Messages")?.Code == "918273" &&
+          OtpExtractor.TryExtract("WhatsApp", "592 104 is your WhatsApp code.", "WhatsApp")?.Code == "592104" &&
+          OtpExtractor.TryExtract("Friend", "Call me at +91 9876543210 at 10:30", "Messages") is null &&
+          OtpExtractor.TryExtract("Alert", "Rs. 2500 debited on 15/12/2026", "SMS") is null,
+        "OtpExtractor extracts 4-8 digit OTPs cleanly while ignoring phone numbers, times, and currency");
+
+    var (callIdx, setupIdx) = BluetoothHfpClient.ParseCindIndices("""+CIND: ("service",(0-1)),("call",(0-1)),("callsetup",(0-3)),("battchg",(0-5))""");
+    bool hfpSaw = false;
+    var u1 = BluetoothHfpClient.ParseCievCallUpdate($"+CIEV: {setupIdx},2", callIdx, setupIdx, ref hfpSaw);
+    var u2 = BluetoothHfpClient.ParseCievCallUpdate($"+CIEV: {callIdx},1", callIdx, setupIdx, ref hfpSaw);
+    var u3 = BluetoothHfpClient.ParseCievCallUpdate($"+CIEV: {callIdx},0", callIdx, setupIdx, ref hfpSaw);
+    Check(callIdx == 2 && setupIdx == 3 &&
+          u1 == HfpCallUpdateKind.Alerting && u2 == HfpCallUpdateKind.Active && u3 == HfpCallUpdateKind.Ended,
+        "BluetoothHfpClient parses HFP +CIND indices and +CIEV live call transitions");
+
+    const string sampleCchVcf = """
+        BEGIN:VCARD
+        VERSION:3.0
+        FN:
+        TEL;TYPE=CELL:+919595782004
+        X-IRMC-CALL-DATETIME;DIALED:20261215T211500
+        END:VCARD
+        BEGIN:VCARD
+        VERSION:3.0
+        FN:Zoya
+        TEL;TYPE=CELL:+919876543210
+        X-IRMC-CALL-DATETIME;MISSED:20261215T213000
+        END:VCARD
+        BEGIN:VCARD
+        VERSION:3.0
+        N:;Rahul;;;
+        TEL:+918888777766
+        X-IRMC-CALL-DATETIME;RECEIVED:20261215T200500
+        END:VCARD
+        """;
+    var known = new List<BluetoothContactItem>
+    {
+        new("Abbu", "+919595782004", "Phone"),
+    };
+    var recents = BluetoothContactsStore.ParseVcfRecentCalls(sampleCchVcf, known);
+    Check(recents.Count == 3 &&
+          recents[0].Name == "Zoya" && recents[0].CallType == "Missed" &&
+          recents[1].Name == "Abbu" && recents[1].CallType == "Outgoing" && recents[1].Phone == "+919595782004" &&
+          recents[2].Name == "Rahul" && recents[2].CallType == "Incoming",
+        "BluetoothContactsStore.ParseVcfRecentCalls extracts CallType, timestamps descending, and resolves missing names from contacts");
+
+    var natBats = BluetoothHubService.QueryNativeBluetoothBatteries();
+    Check(BluetoothHubService.NormalizeBtKey("Asep\u2019s iPhone Hands-Free AG Audio") == "Asep's iPhone" &&
+          natBats is not null,
+        "BluetoothHubService.QueryNativeBluetoothBatteries queries cfgmgr32 devnodes and normalizes device names cleanly");
+
+    var contactsCleaner = new BluetoothContactsStore();
+    contactsCleaner.RecordCaller("198");
+    Check(contactsCleaner.Contacts.Count == 0 && contactsCleaner.RecentCalls.Count == 1,
+        "BluetoothContactsStore.RecordCaller routes unsaved numbers to Recents and keeps Contacts clean");
+
+    var subTrack = AmsProtocol.BuildSubscribeEntity(AmsProtocol.EntityTrack, AmsProtocol.TrackAttrArtist, AmsProtocol.TrackAttrTitle);
+    var parsedAms = AmsProtocol.ParseEntityUpdate([AmsProtocol.EntityTrack, AmsProtocol.TrackAttrTitle, 0x00, .. System.Text.Encoding.UTF8.GetBytes("Blinding Lights")]);
+    var pbInfo = AmsProtocol.ParsePlaybackInfo("1,1.0,42.5");
+    using var phoneMediaSvc = new BluetoothPhoneMediaService();
+    phoneMediaSvc.UpdateExternalMobileMedia("Redmi 9A", "Believer", "Imagine Dragons", "Spotify", true);
+    var pmSnap = phoneMediaSvc.Snapshot;
+    Check(subTrack.SequenceEqual(new byte[] { AmsProtocol.EntityTrack, AmsProtocol.TrackAttrArtist, AmsProtocol.TrackAttrTitle }) &&
+          parsedAms is { EntityId: AmsProtocol.EntityTrack, AttributeId: AmsProtocol.TrackAttrTitle, Value: "Blinding Lights" } &&
+          pbInfo is { IsPlaying: true, PlaybackRate: 1.0 } &&
+          pmSnap.HasPhoneMedia && pmSnap.IsPlaying && pmSnap.Title == "Believer" && pmSnap.Artist == "Imagine Dragons" && pmSnap.DeviceName == "Redmi 9A",
+        "AmsProtocol & BluetoothPhoneMediaService parse Apple BLE AMS updates and Android companion media cleanly");
 }
 finally
 {

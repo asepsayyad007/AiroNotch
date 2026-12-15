@@ -24,7 +24,7 @@ $quickShareExe = Join-Path $root 'src\engines\rust\target\release\airoshareplay-
 if (-not (Test-Path $rustExe)) { throw "Missing compiled Rust binary: $rustExe" }
 if (-not (Test-Path $quickShareExe)) { throw "Missing compiled Rust binary: $quickShareExe" }
 
-$appOut = Join-Path $root "src\AiroSharePlay.App\bin\$Configuration\net8.0-windows"
+$appOut = Join-Path $root "src\AiroSharePlay.App\bin\$Configuration\net8.0-windows10.0.19041.0"
 New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item -Path (Join-Path $appOut '*') -Destination $out -Recurse -Force
 

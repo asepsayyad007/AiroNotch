@@ -58,7 +58,7 @@ $quickShareExe = Join-Path $root 'src\engines\rust\target\release\airoshareplay-
 if (-not (Test-Path $rustExe)) { throw "Missing compiled Rust binary: $rustExe" }
 if (-not (Test-Path $quickShareExe)) { throw "Missing compiled Rust binary: $quickShareExe" }
 
-foreach ($eng in @('airplay', 'airdrop', 'scripts')) {
+foreach ($eng in @('airplay', 'airdrop', 'scripts', 'plugins')) {
     $srcEng = Join-Path $root "src\engines\$eng"
     if (Test-Path $srcEng) {
         $dstEng = Join-Path $stageDir "engines\$eng"

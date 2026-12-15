@@ -29,6 +29,7 @@ public sealed class AppSettings
     // Hardware check & appearance
     public bool HasRunInitialHardwareCheck { get; set; } = false;
     public bool HasChosenDefaultService { get; set; } = false;
+    public bool PhoneLinkPromptHandled { get; set; } = false;
 
     // AirPlay (off by default; mutually exclusive with Chromecast)
     public bool AirPlayEnabled { get; set; } = false;
@@ -61,6 +62,9 @@ public sealed class AppSettings
     public string ClipboardToken { get; set; } = "";
     public string SendToPcShortcutUrl { get; set; } = "";
     public string CopyFromPcShortcutUrl { get; set; } = "";
+
+    public List<string> EnabledPluginIds { get; set; } = [];
+    public Dictionary<string, Dictionary<string, string>> PluginConfigs { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public static string DefaultSaveFolder()
     {
@@ -146,6 +150,12 @@ public static class SettingsStore
             s.ClipboardPin = GenerateRandomPin();
         s.SendToPcShortcutUrl = NormalizeOptionalHttpUrl(s.SendToPcShortcutUrl);
         s.CopyFromPcShortcutUrl = NormalizeOptionalHttpUrl(s.CopyFromPcShortcutUrl);
+        s.EnabledPluginIds = (s.EnabledPluginIds ?? [])
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        s.PluginConfigs ??= new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
     }
 
     public static string NormalizePin(string? raw)

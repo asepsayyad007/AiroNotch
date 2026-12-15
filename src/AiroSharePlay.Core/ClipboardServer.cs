@@ -77,6 +77,8 @@ public sealed partial class ClipboardServer : IDisposable
     public Func<string, ClipboardOutgoingPayload?>? OnGetHistoryItemPayload { get; set; }
     public Action<ClipboardOutgoingPayload>? OnOutgoingServed { get; set; }
     public Action? OnSessionsChanged { get; set; }
+    public Action<string?, bool, int?>? OnMobileCharging { get; set; }
+    public Action<string?, string?, string?, string?, bool>? OnMobileMedia { get; set; }
     public event Action<string>? Log;
 
     public int Port { get; private set; }
@@ -541,6 +543,59 @@ public sealed partial class ClipboardServer : IDisposable
                     };
                     await WriteResponseAsync(stream, 200, "OK", bytes, "application/octet-stream",
                         extraHeaders: extra, headOnly: method == "HEAD");
+                    return;
+                }
+
+                if ((path == "/charging" || path == "/api/charging") && (method is "GET" or "POST"))
+                {
+                    var qOn = query.TryGetValue("on", out var onVal) ? onVal : (query.TryGetValue("charging", out var chVal) ? chVal : "1");
+                    bool charging = !(string.Equals(qOn, "0", StringComparison.OrdinalIgnoreCase) ||
+                                      string.Equals(qOn, "false", StringComparison.OrdinalIgnoreCase) ||
+                                      string.Equals(qOn, "off", StringComparison.OrdinalIgnoreCase));
+                    int? pct = query.TryGetValue("level", out var lv) && int.TryParse(lv, out var parsedPct)
+                        ? Math.Clamp(parsedPct, 0, 100)
+                        : null;
+                    query.TryGetValue("device", out var devName);
+                    OnMobileCharging?.Invoke(devName, charging, pct);
+                    await WriteTextResponseAsync(stream, 200, "OK",
+                        JsonSerializer.Serialize(new { ok = true, charging, level = pct }),
+                        "application/json; charset=utf-8");
+                    return;
+                }
+
+                if ((path == "/media" || path == "/api/media") && (method is "GET" or "POST"))
+                {
+                    query.TryGetValue("device", out var devName);
+                    query.TryGetValue("title", out var mTitle);
+                    query.TryGetValue("artist", out var mArtist);
+                    query.TryGetValue("app", out var mApp);
+                    bool mPlaying = query.TryGetValue("playing", out var pl)
+                        ? !(string.Equals(pl, "0", StringComparison.OrdinalIgnoreCase) || string.Equals(pl, "false", StringComparison.OrdinalIgnoreCase))
+                        : !string.IsNullOrWhiteSpace(mTitle);
+                    if (method == "POST")
+                    {
+                        var mediaBody = await ReadBodyAsync(stream, headers, leftover, token);
+                        headers.TryGetValue("content-type", out var ctHdr);
+                        if (mediaBody is { Length: > 0 } && (ctHdr?.Contains("json", StringComparison.OrdinalIgnoreCase) == true || mediaBody[0] == (byte)'{'))
+                        {
+                            try
+                            {
+                                using var jdoc = JsonDocument.Parse(mediaBody);
+                                var r = jdoc.RootElement;
+                                if (r.TryGetProperty("device", out var jd)) devName = jd.GetString();
+                                if (r.TryGetProperty("title", out var jt)) mTitle = jt.GetString();
+                                if (r.TryGetProperty("artist", out var ja)) mArtist = ja.GetString();
+                                if (r.TryGetProperty("app", out var jp)) mApp = jp.GetString();
+                                if (r.TryGetProperty("playing", out var jpl) && jpl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                    mPlaying = jpl.GetBoolean();
+                            }
+                            catch { }
+                        }
+                    }
+                    OnMobileMedia?.Invoke(devName, mTitle, mArtist, mApp, mPlaying);
+                    await WriteTextResponseAsync(stream, 200, "OK",
+                        JsonSerializer.Serialize(new { ok = true, title = mTitle ?? "", artist = mArtist ?? "", playing = mPlaying }),
+                        "application/json; charset=utf-8");
                     return;
                 }
 

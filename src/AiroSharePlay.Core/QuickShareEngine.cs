@@ -13,6 +13,9 @@ namespace AiroSharePlay.Core;
 public sealed class QuickShareEngine : IDisposable
 {
     Process? _process;
+    QuickShareBluetooth? _bt;
+    string _deviceName = Environment.MachineName;
+    bool _lookingRequested;
     readonly object _stdinLock = new();
     volatile bool _retiring;
 
@@ -43,8 +46,18 @@ public sealed class QuickShareEngine : IDisposable
         var exe = RuntimeLocator.FindQuickShareExe()
             ?? throw new FileNotFoundException("airoshareplay-quickshare.exe not found");
         Directory.CreateDirectory(s.SaveFolder);
+        _deviceName = string.IsNullOrWhiteSpace(s.DeviceName) ? Environment.MachineName : s.DeviceName.Trim();
+        _bt ??= new QuickShareBluetooth(
+            peer => ReportBlePeer(peer),
+            () => Rescan(),
+            msg => Log?.Invoke(msg));
 
         var specs = GetLanAddressSpecs();
+        for (int attempt = 0; attempt < 6 && specs.Count == 0; attempt++)
+        {
+            await Task.Delay(700);
+            specs = GetLanAddressSpecs();
+        }
         ActiveNetworkSignature = string.Join(",", specs.OrderBy(x => x, StringComparer.Ordinal));
         ActivePort = s.QuickSharePort;
 
@@ -81,7 +94,11 @@ public sealed class QuickShareEngine : IDisposable
             if (string.IsNullOrWhiteSpace(e.Data)) return;
             try
             {
-                if (JsonNode.Parse(e.Data) is JsonObject o) Event?.Invoke(proc, o);
+                if (JsonNode.Parse(e.Data) is JsonObject o)
+                {
+                    HandleInternalEvent(o);
+                    Event?.Invoke(proc, o);
+                }
             }
             catch (System.Text.Json.JsonException)
             {
@@ -117,7 +134,66 @@ public sealed class QuickShareEngine : IDisposable
         }
     }
 
-    public void Look(bool on) => Send(new JsonObject { ["do"] = "look", ["on"] = on });
+    void HandleInternalEvent(JsonObject o)
+    {
+        var ev = (string?)o["event"];
+        if (ev == "ready" && _bt is not null)
+        {
+            Send(new JsonObject
+            {
+                ["do"] = "config",
+                ["values"] = new JsonObject
+                {
+                    ["btProxyPort"] = _bt.ProxyPort,
+                    ["btProxyToken"] = _bt.ProxyToken,
+                },
+            });
+        }
+        else if (ev == "bt_ready" && _bt is not null)
+        {
+            int port = o["port"]?.GetValue<int>() ?? 0;
+            var hex = (string?)o["endpoint_id"] ?? "";
+            byte[]? ep = null;
+            try { if (hex.Length == 8) ep = Convert.FromHexString(hex); } catch { }
+            _bt.Configure(true, _deviceName, ep, port > 0 ? port : null);
+            _bt.SetDiscoverable(true);
+            Log?.Invoke($"Quick Share Bluetooth GATT/RFCOMM ready (rxPort={port}, endpoint={hex})");
+        }
+    }
+
+    void ReportBlePeer(QuickShareBluetooth.BlePeer peer)
+    {
+        Send(new JsonObject
+        {
+            ["do"] = "ble_peer",
+            ["id"] = peer.EndpointIdHex,
+            ["name"] = peer.Name,
+            ["type"] = peer.DeviceType,
+            ["mac"] = peer.BtMac,
+        });
+    }
+
+    public void Look(bool on)
+    {
+        _lookingRequested = on;
+        _bt?.SetLooking(on);
+        Send(new JsonObject { ["do"] = "look", ["on"] = on });
+    }
+
+    public void SetBluetoothPausedForPairing(bool paused)
+    {
+        if (_bt is null) return;
+        if (paused)
+        {
+            _bt.SetLooking(false);
+            _bt.Configure(false, _deviceName);
+        }
+        else if (Running)
+        {
+            _bt.Configure(true, _deviceName);
+            _bt.SetLooking(_lookingRequested);
+        }
+    }
     public void Rescan() => Send(new JsonObject { ["do"] = "rescan" });
     public bool Answer(string id, bool accept) => Send(new JsonObject { ["do"] = "answer", ["id"] = id, ["accept"] = accept });
     public void Cancel(string id) => Send(new JsonObject { ["do"] = "cancel", ["id"] = id });
@@ -138,6 +214,8 @@ public sealed class QuickShareEngine : IDisposable
 
     public async Task<bool> StopAsync()
     {
+        _bt?.SetLooking(false);
+        _bt?.Configure(false, _deviceName);
         if (_process is not { } proc) return false;
         _retiring = true;
         await Task.Run(() =>
@@ -155,5 +233,10 @@ public sealed class QuickShareEngine : IDisposable
         return true;
     }
 
-    public void Dispose() => _ = StopAsync();
+    public void Dispose()
+    {
+        _ = StopAsync();
+        try { _bt?.Dispose(); } catch { }
+        _bt = null;
+    }
 }
