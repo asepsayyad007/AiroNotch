@@ -3,13 +3,7 @@ name: Auto Release
 on:
   push:
     tags:
-      - 'v*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag (e.g. v1.0.22). Defaults to v<VERSION>.'
-        required: false
-        default: ''
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
 
 permissions:
   contents: write
@@ -19,76 +13,50 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - name: Checkout (SHA-256)
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git init --object-format=sha256 .
-          git config --global --add safe.directory "$env:GITHUB_WORKSPACE"
-          git remote add origin "https://x-access-token:${env:GH_TOKEN}@github.com/${{ github.repository }}.git"
-          git fetch --depth=1 origin "${{ github.ref }}"
-          git fetch --tags origin
-          git checkout FETCH_HEAD
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Resolve Release Tag
+      - name: Verify Pushed Version Tag
         id: meta
         shell: pwsh
         run: |
-          $tag = "${{ inputs.tag }}"
-          if ([string]::IsNullOrWhiteSpace($tag) -and "${{ github.ref_type }}" -eq "tag") {
-            $tag = "${{ github.ref_name }}"
-          }
-          if ([string]::IsNullOrWhiteSpace($tag)) {
-            $ver = (Get-Content -LiteralPath "VERSION" -Raw).Trim()
-            $tag = if ($ver.StartsWith("v")) { $ver } else { "v$ver" }
-          }
-          $tagOut = (git tag -l $tag | Out-String).Trim()
-          $releaseExists = $false
-          if (-not [string]::IsNullOrEmpty($tagOut) -and "${{ github.ref_type }}" -ne "tag" -and "${{ github.event_name }}" -ne "workflow_dispatch") {
-            $env:GH_TOKEN = "${{ github.token }}"
-            gh release view $tag 2>$null | Out-Null
-            if ($LASTEXITCODE -eq 0) { $releaseExists = $true }
+          $tag = "${{ github.ref_name }}"
+          $ver = (Get-Content -LiteralPath "VERSION" -Raw).Trim().TrimStart('v')
+          $expectedTag = "v$ver"
+          if ($tag -ne $expectedTag) {
+            throw "Tag '$tag' does not match VERSION '$expectedTag'. Release aborted."
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "skip=$releaseExists" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Resolved tag=$tag skip=$releaseExists"
+          Write-Host "Verified release tag=$tag"
 
       - name: Setup .NET 8
-        if: steps.meta.outputs.skip != 'True'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
       - name: Setup Python 3.12
-        if: steps.meta.outputs.skip != 'True'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Setup Rust (stable)
-        if: steps.meta.outputs.skip != 'True'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
 
       - name: Run Full Test Suite
-        if: steps.meta.outputs.skip != 'True'
         shell: pwsh
         run: ./scripts/test.ps1
 
-      - name: Package Portable Release
-        if: steps.meta.outputs.skip != 'True'
+      - name: Package Release Bundle
         shell: pwsh
         run: ./scripts/package.ps1 -Version "${{ steps.meta.outputs.tag }}" -SelfContained
 
       - name: Generate Release Notes
-        if: steps.meta.outputs.skip != 'True'
         shell: pwsh
         run: ./scripts/release-notes.ps1 -Version "${{ steps.meta.outputs.tag }}" -OutFile "release/RELEASE_NOTES.md"
 
       - name: Publish GitHub Release
-        if: steps.meta.outputs.skip != 'True'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
