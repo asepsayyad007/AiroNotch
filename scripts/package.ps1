@@ -807,6 +807,14 @@ internal sealed class SetupForm : Form
 Build-StubExe -OutExe $setupExe -WorkDir $setupWork -SourceCode $setupCs -Resources @("$zipPath|payload.zip", "$appPng|airoshareplay.png") -IconPath $appIcon -RequireAdmin
 Remove-Item -LiteralPath $setupWork -Recurse -Force
 
+# Create versionless latest-download aliases for stable GitHub releases/latest/download/* URLs
+$latestSetup = Join-Path $releaseRoot 'AiroNotch-Setup-win-x64.exe'
+$latestPortable = Join-Path $releaseRoot 'AiroNotch-Portable-win-x64.exe'
+$latestZip = Join-Path $releaseRoot 'AiroNotch-win-x64.zip'
+Copy-Item -LiteralPath $setupExe -Destination $latestSetup -Force
+Copy-Item -LiteralPath $portableExe -Destination $latestPortable -Force
+Copy-Item -LiteralPath $zipPath -Destination $latestZip -Force
+
 # Write combined SHA256SUMS.txt for all release artifacts
 $sums = foreach ($art in @($portableExe, $setupExe, $zipPath)) {
     $h = (Get-FileHash -LiteralPath $art -Algorithm SHA256).Hash.ToLowerInvariant()

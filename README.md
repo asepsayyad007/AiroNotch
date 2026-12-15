@@ -24,8 +24,14 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/asepsayyad007/AiroNotch/releases/latest/download/AiroNotch-Setup-win-x64.exe">
+    <img src="https://img.shields.io/badge/Download%20Installer-Latest%20(.exe)-0072FF?style=for-the-badge&logo=windows" alt="Download Latest Installer">
+  </a>
+  <a href="https://github.com/asepsayyad007/AiroNotch/releases/latest/download/AiroNotch-Portable-win-x64.exe">
+    <img src="https://img.shields.io/badge/Download%20Portable-Latest%20(.exe)-111827?style=for-the-badge&logo=windows" alt="Download Latest Portable">
+  </a>
   <a href="https://github.com/asepsayyad007/AiroNotch/releases/latest">
-    <img src="https://img.shields.io/badge/Download%20Latest%20Build-AiroNotch-0072FF?style=for-the-badge&logo=github" alt="Download Latest Build">
+    <img src="https://img.shields.io/badge/All%20Releases-Changelog-22C55E?style=for-the-badge&logo=github" alt="All Releases">
   </a>
 </p>
 
@@ -48,19 +54,20 @@
 ## Download & Installation
 
 > [!TIP]
-> Grab the latest **Setup Installer**, **Portable EXE**, or **Standalone ZIP** from the **[AiroNotch Releases Page](https://github.com/asepsayyad007/AiroNotch/releases/latest)**.
+> **1-Click Latest Download:** Get the **[Windows Setup Installer (`AiroNotch-Setup-win-x64.exe`)](https://github.com/asepsayyad007/AiroNotch/releases/latest/download/AiroNotch-Setup-win-x64.exe)** *(always points to the latest release)* or browse release notes on the **[Latest Release Page](https://github.com/asepsayyad007/AiroNotch/releases/latest)**.
 
-| Package | Best For | Details |
-| :--- | :--- | :--- |
-| **Setup Installer (`.exe`)** *(Recommended)* | Everyday desktop use | Installs the app, registers the background radio service, trusts the user-mode Wi-Fi proxy &amp; TAP bridge drivers, configures Windows Firewall rules, and bundles `shortcuts/` + `docs/`. |
-| **Portable Single EXE (`.exe`)** | Zero-install testing | Runs standalone immediately for Quick Share, AirPlay, Chromecast &amp; Clipboard; prompts once (UAC) when enabling the AirDrop radio service. |
-| **Standalone ZIP (`.zip`)** | Manual deployment | Full portable directory alongside `shortcuts/`, `docs/`, `README.md`, and `SHA256SUMS.txt`. |
+| Package | 1-Click Latest Download | Best For | Details |
+| :--- | :--- | :--- | :--- |
+| **Setup Installer (`.exe`)** *(Recommended)* | [**Download Installer**](https://github.com/asepsayyad007/AiroNotch/releases/latest/download/AiroNotch-Setup-win-x64.exe) | Everyday desktop use | Installs the app, registers the background radio service, trusts the user-mode Wi-Fi proxy &amp; TAP bridge drivers, configures Windows Firewall rules, and bundles `shortcuts/` + `docs/`. |
+| **Portable Single EXE (`.exe`)** | [**Download Portable**](https://github.com/asepsayyad007/AiroNotch/releases/latest/download/AiroNotch-Portable-win-x64.exe) | Zero-install testing | Runs standalone immediately for Quick Share, AirPlay, Chromecast &amp; Clipboard; prompts once (UAC) when enabling the AirDrop radio service. |
+| **Standalone ZIP (`.zip`)** | [**Download ZIP**](https://github.com/asepsayyad007/AiroNotch/releases/latest/download/AiroNotch-win-x64.zip) | Manual deployment | Full portable directory alongside `shortcuts/`, `docs/`, `README.md`, and [`SHA256SUMS.txt`](https://github.com/asepsayyad007/AiroNotch/releases/latest/download/SHA256SUMS.txt). |
 
 <details>
 <summary>Verify Download Checksum (PowerShell)</summary>
 
 ```powershell
-Get-FileHash .\AiroNotch-Setup-*.exe -Algorithm SHA256
+Get-FileHash .\AiroNotch-Setup-win-x64.exe -Algorithm SHA256
+# Compare with SHA256SUMS.txt from the latest release
 ```
 
 </details>
