@@ -398,7 +398,8 @@ public static class ServiceSetup
         RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay AirPlay UDP\" dir=in action=allow protocol=UDP localport=7000-7010,5353 profile=any");
         RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay Clipboard TCP\" dir=in action=allow protocol=TCP localport=47890 profile=any");
         RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay Quick Share TCP\" dir=in action=allow protocol=TCP localport=49495-49505 profile=any");
-        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay Chromecast TCP\" dir=in action=allow protocol=TCP localport=8008,8009 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay Chromecast TCP\" dir=in action=allow protocol=TCP localport=8008,8009,8010 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay SSDP UDP\" dir=in action=allow protocol=UDP localport=1900 profile=any");
         RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay mDNS UDP\" dir=in action=allow protocol=UDP localport=5353 profile=any");
 
         var appExe = Path.Combine(appDir, "AiroSharePlay.exe");
@@ -484,6 +485,7 @@ public static class ServiceSetup
             "AiroSharePlay Clipboard TCP",
             "AiroSharePlay Quick Share TCP",
             "AiroSharePlay Chromecast TCP",
+            "AiroSharePlay SSDP UDP",
             "AiroSharePlay mDNS UDP",
             "AiroSharePlay App",
             "AiroSharePlay AirDrop Engine",

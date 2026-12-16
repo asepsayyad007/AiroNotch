@@ -191,6 +191,14 @@ impl Lan {
         if out.is_empty() {
             out.extend(usable(&info.ip_address, info.wifi_port));
         }
+        // Prefer addresses on the PC's active LAN subnets before cellular/CGNAT/VPN interfaces.
+        out.sort_by_key(|addr| {
+            if self.nets.iter().any(|n| n.contains(*addr.ip())) {
+                0
+            } else {
+                1
+            }
+        });
         out
     }
 
@@ -280,6 +288,16 @@ mod tests {
         let info = path.wifi_lan_socket.as_mut().unwrap();
         info.address_candidates.push(at([203, 0, 113, 8], 5000));
         assert_eq!(lan.candidates(&path), ["203.0.113.8:5000".parse().unwrap()]);
+        // Same-subnet IPv4 candidate sorts ahead of an unreachable carrier/CGNAT address.
+        path.wifi_lan_socket.as_mut().unwrap().address_candidates =
+            vec![at([10, 42, 0, 9], 5001), at([203, 0, 113, 12], 5002)];
+        assert_eq!(
+            lan.candidates(&path),
+            [
+                "203.0.113.12:5002".parse().unwrap(),
+                "10.42.0.9:5001".parse().unwrap()
+            ]
+        );
         assert!(lan.upgrade_path().is_none(), "nothing is listening yet");
     }
 }

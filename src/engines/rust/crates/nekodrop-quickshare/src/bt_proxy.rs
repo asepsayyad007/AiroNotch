@@ -31,7 +31,7 @@ pub async fn dial(proxy: &Proxy, mac: &str) -> io::Result<TcpStream> {
     let mut tcp = TcpStream::connect(("127.0.0.1", proxy.port)).await?;
     let request = format!("CONNECT {mac} {}\n", proxy.token);
     tcp.write_all(request.as_bytes()).await?;
-    match line(&mut tcp, Duration::from_secs(15)).await?.as_str() {
+    match line(&mut tcp, Duration::from_secs(28)).await?.as_str() {
         "OK" => Ok(tcp),
         other => Err(io::Error::other(format!("Bluetooth dial failed: {other}"))),
     }

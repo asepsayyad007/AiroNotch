@@ -29,9 +29,9 @@ const MAX_QUEUED: usize = 8 * MAX_CONTROL;
 const LAN_CHUNK: usize = 64 * 1024;
 const BLUETOOTH_CHUNK: usize = 16 * 1024;
 
-const HOST_WAIT: Duration = Duration::from_millis(3500);
-const DIAL_WAIT: Duration = Duration::from_millis(2500);
-const EXCHANGE_WAIT: Duration = Duration::from_secs(5);
+const HOST_WAIT: Duration = Duration::from_millis(4500);
+const DIAL_WAIT: Duration = Duration::from_millis(3500);
+const EXCHANGE_WAIT: Duration = Duration::from_secs(8);
 
 pub fn bad(text: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, text.into())

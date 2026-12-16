@@ -9,6 +9,7 @@ using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Devices.Enumeration;
+using Windows.Devices.Radios;
 
 namespace AiroSharePlay.Core;
 
@@ -25,7 +26,8 @@ public sealed record BluetoothDeviceItem(
     string Manufacturer = "",
     string Transport = "",
     bool IsCharging = false,
-    int ChargeDelta = 0);
+    int ChargeDelta = 0,
+    bool IsBatteryPending = false);
 
 public sealed record BluetoothNearbyItem(
     string Id,
@@ -49,6 +51,9 @@ public sealed class BluetoothHubService : IDisposable
     bool _hasInitialScan;
     bool _rescanPending;
     bool _disposed;
+    bool _isSystemRadioOn = true;
+    bool _hasCheckedRadio;
+    Radio? _btRadio;
     string _statusText = "Ready";
     AppleAncsService? _ancs;
     DeviceWatcher? _classicWatcher;
@@ -64,8 +69,12 @@ public sealed class BluetoothHubService : IDisposable
     public event Action<BluetoothDeviceItem>? DeviceDisconnected;
     public event Action<bool>? ExclusiveDiscoveryChanged;
     public event Action<BluetoothDeviceItem, bool>? DeviceChargingChanged;
+    public event Action<bool>? SystemRadioChanged;
 
     readonly MobileBatteryTracker _batteryTracker = new();
+    readonly Dictionary<string, DateTime> _connectedSinceUtc = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> _verifiedBatteryKeys = new(StringComparer.OrdinalIgnoreCase);
+    public static readonly TimeSpan PhonePnpBatteryGrace = TimeSpan.FromSeconds(7);
 
     public void StopLiveDiscovery()
     {
@@ -88,8 +97,8 @@ public sealed class BluetoothHubService : IDisposable
                 _classicEnumerated = false;
                 _classicWatcher = DeviceInformation.CreateWatcher(
                     BluetoothDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected));
-                _classicWatcher.Added += (_, _) => { if (_classicEnumerated) ScheduleRefresh(450); };
-                _classicWatcher.Removed += (_, _) => ScheduleRefresh(450);
+                _classicWatcher.Added += (_, _) => { if (_classicEnumerated) ScheduleRefresh(1800); };
+                _classicWatcher.Removed += (_, _) => ScheduleRefresh(1800);
                 _classicWatcher.EnumerationCompleted += (_, _) => _classicEnumerated = true;
                 _classicWatcher.Start();
             }
@@ -100,8 +109,8 @@ public sealed class BluetoothHubService : IDisposable
                 _bleEnumerated = false;
                 _bleWatcher = DeviceInformation.CreateWatcher(
                     BluetoothLEDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected));
-                _bleWatcher.Added += (_, _) => { if (_bleEnumerated) ScheduleRefresh(450); };
-                _bleWatcher.Removed += (_, _) => ScheduleRefresh(450);
+                _bleWatcher.Added += (_, _) => { if (_bleEnumerated) ScheduleRefresh(1800); };
+                _bleWatcher.Removed += (_, _) => ScheduleRefresh(1800);
                 _bleWatcher.EnumerationCompleted += (_, _) => _bleEnumerated = true;
                 _bleWatcher.Start();
             }
@@ -113,7 +122,104 @@ public sealed class BluetoothHubService : IDisposable
                 _pnpBatteryCts = cts;
                 _ = Task.Run(() => PollConnectedBatteryPnpLoopAsync(cts.Token));
             }
+            _ = Task.Run(AttachRadioWatcherAsync);
         }
+    }
+
+    async Task AttachRadioWatcherAsync()
+    {
+        try
+        {
+            var radios = await Radio.GetRadiosAsync().AsTask().ConfigureAwait(false);
+            var bt = radios.FirstOrDefault(r => r.Kind == RadioKind.Bluetooth);
+            if (bt is null) return;
+            Radio? prev;
+            lock (_gate)
+            {
+                if (_disposed || ReferenceEquals(_btRadio, bt)) return;
+                prev = _btRadio;
+                _btRadio = bt;
+            }
+            if (prev is not null)
+                try { prev.StateChanged -= OnBluetoothRadioStateChanged; } catch { }
+            bt.StateChanged += OnBluetoothRadioStateChanged;
+        }
+        catch { }
+    }
+
+    void OnBluetoothRadioStateChanged(Radio sender, object args)
+    {
+        bool radioOn = sender.State == RadioState.On;
+        bool changed;
+        lock (_gate)
+        {
+            changed = !_hasCheckedRadio || _isSystemRadioOn != radioOn;
+            _isSystemRadioOn = radioOn;
+            _hasCheckedRadio = true;
+            if (!radioOn)
+                _statusText = "System Bluetooth is Off";
+        }
+        if (!radioOn)
+            StopLiveDiscovery();
+        if (changed)
+            SystemRadioChanged?.Invoke(radioOn);
+        ScheduleRefresh(60);
+    }
+
+    public static async Task<bool> CheckSystemRadioOnAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var radios = await Radio.GetRadiosAsync().AsTask(ct).ConfigureAwait(false);
+            var bt = radios.FirstOrDefault(r => r.Kind == RadioKind.Bluetooth);
+            if (bt is not null)
+                return bt.State == RadioState.On;
+        }
+        catch { }
+
+        try
+        {
+            var adapter = await BluetoothAdapter.GetDefaultAsync().AsTask(ct).ConfigureAwait(false);
+            if (adapter is not null)
+                return true;
+        }
+        catch { }
+        return false;
+    }
+
+    public static async Task<bool> SetSystemRadioOnAsync(bool turnOn, CancellationToken ct = default)
+    {
+        try
+        {
+            await Radio.RequestAccessAsync().AsTask(ct).ConfigureAwait(false);
+            var radios = await Radio.GetRadiosAsync().AsTask(ct).ConfigureAwait(false);
+            var bt = radios.FirstOrDefault(r => r.Kind == RadioKind.Bluetooth);
+            if (bt is null) return false;
+            var res = await bt.SetStateAsync(turnOn ? RadioState.On : RadioState.Off).AsTask(ct).ConfigureAwait(false);
+            return res == RadioAccessStatus.Allowed && bt.State == (turnOn ? RadioState.On : RadioState.Off);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public void ClearStateForDisabled()
+    {
+        StopLiveDiscovery();
+        List<BluetoothDeviceItem> cleared;
+        lock (_gate)
+        {
+            cleared = [.. _devices];
+            _devices = [];
+            _nearby = [];
+            _statusText = "Bluetooth is Off";
+            _connectedSinceUtc.Clear();
+            _verifiedBatteryKeys.Clear();
+        }
+        foreach (var d in cleared)
+            _batteryTracker.Clear(d.Name);
+        StateChanged?.Invoke();
     }
 
     public void StopMonitoring()
@@ -122,6 +228,7 @@ public sealed class BluetoothHubService : IDisposable
         DeviceWatcher? bw;
         CancellationTokenSource? cts;
         CancellationTokenSource? pnpCts;
+        Radio? btRadio;
         lock (_gate)
         {
             cw = _classicWatcher;
@@ -132,7 +239,11 @@ public sealed class BluetoothHubService : IDisposable
             _refreshDebounceCts = null;
             pnpCts = _pnpBatteryCts;
             _pnpBatteryCts = null;
+            btRadio = _btRadio;
+            _btRadio = null;
         }
+        if (btRadio is not null)
+            try { btRadio.StateChanged -= OnBluetoothRadioStateChanged; } catch { }
         try { cts?.Cancel(); cts?.Dispose(); } catch { }
         try { pnpCts?.Cancel(); pnpCts?.Dispose(); } catch { }
         try { if (cw is { Status: DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted }) cw.Stop(); } catch { }
@@ -200,12 +311,15 @@ public sealed class BluetoothHubService : IDisposable
                     deviceName.Contains(d.Name, StringComparison.OrdinalIgnoreCase);
                 if (!nameMatch) return d;
                 var pct = batteryPercent ?? d.BatteryPercent;
+                if (batteryPercent.HasValue)
+                    _verifiedBatteryKeys.Add(NormalizeBtKey(d.Name));
                 var tel = _batteryTracker.RecordSample(d.Name, pct, isCharging, DateTime.UtcNow);
                 var updated = d with
                 {
                     BatteryPercent = pct,
                     IsCharging = tel.IsCharging,
                     ChargeDelta = tel.ChargeDelta,
+                    IsBatteryPending = pct is null && d.IsBatteryPending,
                 };
                 if (tel.JustStartedCharging || tel.TickedUpWhileCharging)
                     chargingEvents.Add((updated, tel.JustStartedCharging));
@@ -227,10 +341,13 @@ public sealed class BluetoothHubService : IDisposable
             _devices = _devices.Select(d =>
             {
                 bool match = d.Kind == "Phone" && (string.IsNullOrWhiteSpace(ancs.ConnectedDeviceName) ||
+                    string.Equals(NormalizeBtKey(d.Name), NormalizeBtKey(ancs.ConnectedDeviceName), StringComparison.Ordinal) ||
                     d.Name.Contains(ancs.ConnectedDeviceName, StringComparison.OrdinalIgnoreCase) ||
                     ancs.ConnectedDeviceName.Contains(d.Name, StringComparison.OrdinalIgnoreCase));
                 if (!match) return d;
                 var nextPct = ancs.BatteryPercent ?? d.BatteryPercent;
+                if (ancs.BatteryPercent.HasValue)
+                    _verifiedBatteryKeys.Add(NormalizeBtKey(d.Name));
                 var hwC = ancs.HardwareIsCharging ?? (d.IsCharging ? (bool?)true : null);
                 var tel = _batteryTracker.RecordSample(d.Name, nextPct, ancs.HardwareIsCharging, DateTime.UtcNow);
                 var updated = d with
@@ -241,6 +358,7 @@ public sealed class BluetoothHubService : IDisposable
                     Transport = string.IsNullOrWhiteSpace(d.Transport) ? "BLE · ANCS" : (d.Transport.Contains("ANCS", StringComparison.Ordinal) ? d.Transport : $"{d.Transport} · ANCS"),
                     IsCharging = tel.IsCharging,
                     ChargeDelta = tel.ChargeDelta,
+                    IsBatteryPending = nextPct is null && d.IsBatteryPending,
                 };
                 if (tel.JustStartedCharging || tel.TickedUpWhileCharging)
                     chargingEvents.Add((updated, tel.JustStartedCharging));
@@ -271,6 +389,11 @@ public sealed class BluetoothHubService : IDisposable
         get { lock (_gate) return _statusText; }
     }
 
+    public bool IsSystemRadioOn
+    {
+        get { lock (_gate) return _isSystemRadioOn; }
+    }
+
     public Task ScanAsync(CancellationToken ct = default) => ScanAsync(includeNearbyBleSweep: false, ct);
 
     public async Task ScanAsync(bool includeNearbyBleSweep, CancellationToken ct = default)
@@ -290,6 +413,37 @@ public sealed class BluetoothHubService : IDisposable
 
         try
         {
+            bool radioOn = await CheckSystemRadioOnAsync(ct).ConfigureAwait(false);
+            bool radioStateChanged;
+            lock (_gate)
+            {
+                radioStateChanged = !_hasCheckedRadio || _isSystemRadioOn != radioOn;
+                _isSystemRadioOn = radioOn;
+                _hasCheckedRadio = true;
+            }
+            if (radioStateChanged)
+                SystemRadioChanged?.Invoke(radioOn);
+
+            if (!radioOn)
+            {
+                StopLiveDiscovery();
+                List<BluetoothDeviceItem> lost;
+                lock (_gate)
+                {
+                    lost = _hasInitialScan ? ComputeDisconnectedDevices(_devices, []) : [];
+                    _hasInitialScan = true;
+                    _devices = [];
+                    _nearby = [];
+                    _statusText = "System Bluetooth is Off";
+                }
+                foreach (var dev in lost)
+                {
+                    _batteryTracker.Clear(dev.Name);
+                    DeviceDisconnected?.Invoke(dev);
+                }
+                return;
+            }
+
             var classicSelector = BluetoothDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected);
             var bleSelector = BluetoothLEDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected);
             var pairedClassicSelector = BluetoothDevice.GetDeviceSelectorFromPairingState(true);
@@ -325,13 +479,15 @@ public sealed class BluetoothHubService : IDisposable
                     int? bleBattery = null;
                     bool? bleCharging = null;
                     string transport = isBle ? "Bluetooth LE" : "Bluetooth Classic";
+                    bool verifiedConnected = false;
                     try
                     {
                         if (isBle)
                         {
                             using var le = await BluetoothLEDevice.FromIdAsync(dev.Id).AsTask(ct);
-                            if (le is not null)
+                            if (le is not null && le.ConnectionStatus == BluetoothConnectionStatus.Connected)
                             {
+                                verifiedConnected = true;
                                 btAddr = le.BluetoothAddress;
                                 var (gattPct, gattChg) = await TryReadBleBatteryAsync(le);
                                 if (gattPct is int gp) bleBattery = gp;
@@ -341,10 +497,15 @@ public sealed class BluetoothHubService : IDisposable
                         else
                         {
                             using var cl = await BluetoothDevice.FromIdAsync(dev.Id).AsTask(ct);
-                            if (cl is not null) btAddr = cl.BluetoothAddress;
+                            if (cl is not null && cl.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                            {
+                                verifiedConnected = true;
+                                btAddr = cl.BluetoothAddress;
+                            }
                         }
                     }
                     catch { }
+                    if (!verifiedConnected) continue;
 
                     string addrText = btAddr != 0 ? FormatMac(btAddr) : "";
                     if (!byName.TryGetValue(clean, out var existing))
@@ -361,7 +522,9 @@ public sealed class BluetoothHubService : IDisposable
                     }
                     else
                     {
-                        var mergedBat = existing.BatteryPercent ?? bleBattery;
+                        var mergedBat = isBle && bleBattery is not null
+                            ? bleBattery
+                            : (existing.BatteryPercent ?? bleBattery);
                         var tel = _batteryTracker.RecordSample(clean, mergedBat, bleCharging, DateTime.UtcNow);
                         byName[clean] = existing with
                         {
@@ -410,22 +573,56 @@ public sealed class BluetoothHubService : IDisposable
                 }
             }
 
-            // Fill native Win32 CfgMgr32 PnP battery % for ALREADY-CONNECTED devices
+            // Fill native Win32 CfgMgr32 PnP battery % ONLY when verified live or past phone initial-connect grace window
             var nativeBats = QueryNativeBluetoothBatteries();
+            var nowUtc = DateTime.UtcNow;
+            var prevByNorm = new Dictionary<string, BluetoothDeviceItem>(StringComparer.OrdinalIgnoreCase);
+            lock (_gate)
+            {
+                foreach (var prev in _devices)
+                {
+                    if (!prev.Connected) continue;
+                    var pk = NormalizeBtKey(prev.Name);
+                    if (!string.IsNullOrEmpty(pk) && !prevByNorm.ContainsKey(pk))
+                        prevByNorm[pk] = prev;
+                }
+            }
             foreach (var key in byName.Keys.ToList())
             {
                 var existing = byName[key];
                 if (!existing.Connected) continue;
                 var nKey = NormalizeBtKey(existing.Name);
-                if (!nativeBats.TryGetValue(nKey, out var nb)) continue;
-                if (nb.Pct is null && nb.Chg is null) continue;
-                var mergedBat = existing.BatteryPercent ?? nb.Pct;
-                var tel = _batteryTracker.RecordSample(existing.Name, mergedBat, nb.Chg, DateTime.UtcNow);
+                DateTime sinceUtc;
+                bool wasVerified;
+                lock (_gate)
+                {
+                    if (existing.BatteryPercent.HasValue)
+                        _verifiedBatteryKeys.Add(nKey);
+                    if (!_connectedSinceUtc.TryGetValue(nKey, out sinceUtc))
+                    {
+                        sinceUtc = nowUtc;
+                        _connectedSinceUtc[nKey] = sinceUtc;
+                    }
+                    wasVerified = _verifiedBatteryKeys.Contains(nKey);
+                }
+                prevByNorm.TryGetValue(nKey, out var prevDev);
+                nativeBats.TryGetValue(nKey, out var nb);
+                var resolved = ResolvePhoneBatteryReading(
+                    existing.Kind,
+                    liveGattPercent: existing.BatteryPercent,
+                    existingPercent: prevDev?.BatteryPercent,
+                    wasVerified: wasVerified,
+                    pnpFallbackPercent: nb.Pct,
+                    connectedSinceUtc: sinceUtc,
+                    utcNow: nowUtc);
+                bool? effectiveChg = existing.IsCharging ? true : (!resolved.IsPending ? nb.Chg : null);
+                var tel = _batteryTracker.RecordSample(existing.Name, resolved.BatteryPercent, effectiveChg, nowUtc);
                 byName[key] = existing with
                 {
-                    BatteryPercent = mergedBat,
-                    IsCharging = existing.IsCharging || tel.IsCharging,
+                    BatteryPercent = resolved.BatteryPercent,
+                    IsCharging = existing.IsCharging || (!resolved.IsPending && tel.IsCharging),
                     ChargeDelta = Math.Max(existing.ChargeDelta, tel.ChargeDelta),
+                    IsBatteryPending = resolved.IsPending,
                 };
             }
 
@@ -488,6 +685,12 @@ public sealed class BluetoothHubService : IDisposable
             foreach (var dev in disconnected)
             {
                 _batteryTracker.Clear(dev.Name);
+                var dk = NormalizeBtKey(dev.Name);
+                lock (_gate)
+                {
+                    _connectedSinceUtc.Remove(dk);
+                    _verifiedBatteryKeys.Remove(dk);
+                }
                 DeviceDisconnected?.Invoke(dev);
             }
             foreach (var dev in connected)
@@ -592,25 +795,56 @@ public sealed class BluetoothHubService : IDisposable
     static string FormatMac(ulong addr) =>
         $"{(addr >> 40) & 0xFF:X2}:{(addr >> 32) & 0xFF:X2}:{(addr >> 24) & 0xFF:X2}:{(addr >> 16) & 0xFF:X2}:{(addr >> 8) & 0xFF:X2}:{addr & 0xFF:X2}";
 
+    public static (int? BatteryPercent, bool IsPending, bool VerifiedNow) ResolvePhoneBatteryReading(
+        string kind,
+        int? liveGattPercent,
+        int? existingPercent,
+        bool wasVerified,
+        int? pnpFallbackPercent,
+        DateTime connectedSinceUtc,
+        DateTime utcNow)
+    {
+        if (liveGattPercent is int live)
+            return (live, false, true);
+        if (wasVerified && existingPercent is int ex)
+            return (ex, false, true);
+        if (string.Equals(kind, "Phone", StringComparison.OrdinalIgnoreCase))
+        {
+            if ((utcNow - connectedSinceUtc) < PhonePnpBatteryGrace)
+                return (null, true, false);
+            if (pnpFallbackPercent is int pnp)
+                return (pnp, false, false);
+            return (null, false, false);
+        }
+        return (pnpFallbackPercent ?? existingPercent, false, false);
+    }
+
     static async Task<(int? Percent, bool? IsCharging)> TryReadBleBatteryAsync(BluetoothLEDevice le)
     {
         int? pct = null;
         bool? chg = null;
         try
         {
-            var svcRes = await le.GetGattServicesForUuidAsync(AncsProtocol.BatteryServiceUuid, BluetoothCacheMode.Cached);
-            if (svcRes.Status != GattCommunicationStatus.Success || svcRes.Services.Count == 0) return (null, null);
-            var charRes = await svcRes.Services[0].GetCharacteristicsForUuidAsync(AncsProtocol.BatteryLevelUuid, BluetoothCacheMode.Cached);
+            var svcRes = await le.GetGattServicesForUuidAsync(AncsProtocol.BatteryServiceUuid, BluetoothCacheMode.Uncached);
+            var batSvc = svcRes.Services.FirstOrDefault();
+            if (batSvc is null)
+            {
+                var all = await le.GetGattServicesAsync(BluetoothCacheMode.Uncached);
+                batSvc = all.Services.FirstOrDefault(s => s.Uuid == AncsProtocol.BatteryServiceUuid);
+            }
+            if (batSvc is null) return (null, null);
+
+            var charRes = await batSvc.GetCharacteristicsForUuidAsync(AncsProtocol.BatteryLevelUuid, BluetoothCacheMode.Uncached);
             if (charRes.Status == GattCommunicationStatus.Success && charRes.Characteristics.Count > 0)
             {
-                var val = await charRes.Characteristics[0].ReadValueAsync(BluetoothCacheMode.Cached);
+                var val = await charRes.Characteristics[0].ReadValueAsync(BluetoothCacheMode.Uncached);
                 if (val.Status == GattCommunicationStatus.Success && val.Value is { Length: > 0 })
                     pct = val.Value.ToArray()[0];
             }
-            var psRes = await svcRes.Services[0].GetCharacteristicsForUuidAsync(AncsProtocol.BatteryPowerStateUuid, BluetoothCacheMode.Cached);
+            var psRes = await batSvc.GetCharacteristicsForUuidAsync(AncsProtocol.BatteryPowerStateUuid, BluetoothCacheMode.Uncached);
             if (psRes.Status == GattCommunicationStatus.Success && psRes.Characteristics.Count > 0)
             {
-                var psVal = await psRes.Characteristics[0].ReadValueAsync(BluetoothCacheMode.Cached);
+                var psVal = await psRes.Characteristics[0].ReadValueAsync(BluetoothCacheMode.Uncached);
                 if (psVal.Status == GattCommunicationStatus.Success && psVal.Value is { Length: > 0 })
                 {
                     int bits = (psVal.Value.ToArray()[0] >> 4) & 0x03;
@@ -670,15 +904,15 @@ public sealed class BluetoothHubService : IDisposable
     /// </summary>
     public static IReadOnlyDictionary<string, (int? Pct, bool? Chg)> QueryNativeBluetoothBatteries()
     {
-        var map = new Dictionary<string, (int? Pct, bool? Chg)>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, (int? Pct, bool? Chg, bool FromBle)>(StringComparer.OrdinalIgnoreCase);
         try
         {
             if (CM_Get_Device_ID_List_Size(out uint len, null, 0) != 0 || len == 0)
-                return map;
+                return new Dictionary<string, (int? Pct, bool? Chg)>(StringComparer.OrdinalIgnoreCase);
 
             var buf = new char[len];
             if (CM_Get_Device_ID_List(null, buf, len, 0) != 0)
-                return map;
+                return new Dictionary<string, (int? Pct, bool? Chg)>(StringComparer.OrdinalIgnoreCase);
 
             var batKey = new DEVPROPKEY { fmtid = new Guid("104EA319-6EE2-4701-BD47-8DDBF425BBE5"), pid = 2 };
             var chgKey = new DEVPROPKEY { fmtid = new Guid("104EA319-6EE2-4701-BD47-8DDBF425BBE5"), pid = 10 };
@@ -716,15 +950,18 @@ public sealed class BluetoothHubService : IDisposable
                 var key = NormalizeBtKey(rawName);
                 if (string.IsNullOrWhiteSpace(key)) continue;
 
-                bool preferBle = id.StartsWith("BTHLE\\", StringComparison.OrdinalIgnoreCase);
+                // Match both BTHLE\ and Windows 11 BTHLEDevice\{0000180f-...} BLE Battery devnodes
+                bool isBleNode = id.StartsWith("BTHLE", StringComparison.OrdinalIgnoreCase);
                 if (!map.TryGetValue(key, out var existing))
-                    map[key] = (pct, chg);
-                else
-                    map[key] = preferBle ? (pct ?? existing.Pct, chg ?? existing.Chg) : (existing.Pct ?? pct, existing.Chg ?? chg);
+                    map[key] = (pct, chg, isBleNode);
+                else if (isBleNode)
+                    map[key] = (pct ?? existing.Pct, chg ?? existing.Chg, true);
+                else if (!existing.FromBle)
+                    map[key] = (existing.Pct ?? pct, existing.Chg ?? chg, false);
             }
         }
         catch { }
-        return map;
+        return map.ToDictionary(k => k.Key, v => (v.Value.Pct, v.Value.Chg), StringComparer.OrdinalIgnoreCase);
     }
 
     async Task PollConnectedBatteryPnpLoopAsync(CancellationToken ct)
@@ -746,7 +983,8 @@ public sealed class BluetoothHubService : IDisposable
                 if (!hasConnected || scanning) continue;
 
                 var updates = QueryNativeBluetoothBatteries();
-                if (updates.Count == 0) continue;
+                var ancs = _ancs;
+                bool ancsLive = ancs is { IsConnected: true };
 
                 bool anyChanged = false;
                 var chargingEvents = new List<(BluetoothDeviceItem Dev, bool JustStarted)>();
@@ -757,16 +995,47 @@ public sealed class BluetoothHubService : IDisposable
                         var d = _devices[i];
                         if (!d.Connected) continue;
                         var nKey = NormalizeBtKey(d.Name);
-                        if (!updates.TryGetValue(nKey, out var u)) continue;
-                        var nextPct = u.Pct ?? d.BatteryPercent;
-                        var tel = _batteryTracker.RecordSample(d.Name, nextPct, u.Chg, DateTime.UtcNow);
-                        if (nextPct != d.BatteryPercent || tel.IsCharging != d.IsCharging || tel.ChargeDelta != d.ChargeDelta)
+                        updates.TryGetValue(nKey, out var u);
+                        bool matchesAncs = ancsLive && d.Kind == "Phone" &&
+                            (string.IsNullOrWhiteSpace(ancs!.ConnectedDeviceName) ||
+                             string.Equals(NormalizeBtKey(d.Name), NormalizeBtKey(ancs.ConnectedDeviceName), StringComparison.Ordinal) ||
+                             d.Name.Contains(ancs.ConnectedDeviceName, StringComparison.OrdinalIgnoreCase));
+
+                        // Live BLE GATT Battery Service (ANCS) is authoritative over cached Windows PnP devnode values.
+                        int? liveAncsPct = matchesAncs ? ancs!.BatteryPercent : null;
+                        if (liveAncsPct.HasValue)
+                            _verifiedBatteryKeys.Add(nKey);
+                        if (!_connectedSinceUtc.TryGetValue(nKey, out var sinceUtc))
+                        {
+                            sinceUtc = DateTime.UtcNow;
+                            _connectedSinceUtc[nKey] = sinceUtc;
+                        }
+                        bool wasVerified = _verifiedBatteryKeys.Contains(nKey);
+                        var nowUtc = DateTime.UtcNow;
+                        var resolved = ResolvePhoneBatteryReading(
+                            d.Kind,
+                            liveGattPercent: liveAncsPct,
+                            existingPercent: d.BatteryPercent,
+                            wasVerified: wasVerified,
+                            pnpFallbackPercent: u.Pct,
+                            connectedSinceUtc: sinceUtc,
+                            utcNow: nowUtc);
+
+                        int? nextPct = resolved.BatteryPercent;
+                        bool? nextChg = matchesAncs && ancs!.HardwareIsCharging is bool ancsChg
+                            ? ancsChg
+                            : (resolved.IsPending ? null : u.Chg);
+                        if (nextPct is null && nextChg is null && resolved.IsPending == d.IsBatteryPending) continue;
+                        var tel = _batteryTracker.RecordSample(d.Name, nextPct, nextChg, nowUtc);
+                        if (nextPct != d.BatteryPercent || tel.IsCharging != d.IsCharging ||
+                            tel.ChargeDelta != d.ChargeDelta || resolved.IsPending != d.IsBatteryPending)
                         {
                             var updated = d with
                             {
                                 BatteryPercent = nextPct,
-                                IsCharging = tel.IsCharging,
+                                IsCharging = !resolved.IsPending && tel.IsCharging,
                                 ChargeDelta = tel.ChargeDelta,
+                                IsBatteryPending = resolved.IsPending,
                             };
                             _devices[i] = updated;
                             anyChanged = true;

@@ -481,7 +481,12 @@ impl Engine {
             .get(peer)
             .filter(|p| p.alive() && state.sending.is_none() && (1..=MAX_FILES).contains(&count));
         let Some((lan, mac)) = target.map(|p| (p.lan(), p.mac())) else {
-            let body = json!({"id":id,"state":"failed","reason":"Quick Share"});
+            let detail = if state.sending.is_some() {
+                "Another Quick Share send is already in progress"
+            } else {
+                "Device is offline or out of Quick Share range"
+            };
+            let body = json!({"id":id,"state":"failed","reason":"gone","detail":detail});
             return self.emit("send", body);
         };
         let stop = TransferCancellation::new();
@@ -502,16 +507,20 @@ impl Engine {
                 _ = stop.cancelled() => Ok(Sent::Cancelled),
             };
             engine.state.lock().unwrap().sending = None;
-            let (state, reason) = match result {
-                Ok(Sent::Delivered) => ("sent", ""),
-                Ok(Sent::Declined) => ("declined", ""),
-                Ok(Sent::Cancelled) => ("cancelled", ""),
+            let (state, reason, detail) = match result {
+                Ok(Sent::Delivered) => ("sent", "", String::new()),
+                Ok(Sent::Declined) => ("declined", "", String::new()),
+                Ok(Sent::Cancelled) => ("cancelled", "", String::new()),
                 Err(e) => {
                     eprintln!("Quick Share send: {e}");
-                    ("failed", "Quick Share")
+                    ("failed", "Quick Share", e.to_string())
                 }
             };
-            engine.emit("send", json!({"id":id,"state":state,"reason":reason}));
+            let mut body = json!({"id":id,"state":state,"reason":reason});
+            if !detail.is_empty() {
+                body["detail"] = detail.into();
+            }
+            engine.emit("send", body);
             engine.emit("busy", json!({"id":id,"on":false}));
         });
     }
@@ -525,8 +534,14 @@ impl Engine {
         payload: &Payload,
     ) -> io::Result<Sent> {
         if let Some(address) = lan {
+            let connect_limit = if bluetooth.is_some() {
+                Duration::from_secs(4)
+            } else {
+                Duration::from_secs(8)
+            };
             let opened = async {
-                let mut stream = self.lan.connect(address, Duration::from_secs(10)).await?;
+                eprintln!("Quick Share outgoing: dialing LAN {address} for {peer}");
+                let mut stream = self.lan.connect(address, connect_limit).await?;
                 let mediums = vec![nearby::WIFI_LAN];
                 let (keys, pin) = self.introduce(&mut stream, mediums, SEND_LIMIT).await?;
                 io::Result::Ok((Session::new(stream, keys, SEND_LIMIT, None), pin))
@@ -538,6 +553,7 @@ impl Engine {
             }
         }
         let (proxy, mac) = bluetooth.ok_or_else(|| bad("the device is out of reach"))?;
+        eprintln!("Quick Share outgoing: dialing Bluetooth {mac} for {peer}");
         let mut stream = Stream::bluetooth(bt_proxy::dial(&proxy, &mac).await?);
         // With the LAN in the list the phone offers to continue there.
         let files = matches!(payload, Payload::Files(_));

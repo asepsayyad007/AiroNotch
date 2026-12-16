@@ -334,7 +334,10 @@ pub async fn send(
     let [pairing, unable] = pairing_frames();
     for frame in [pairing, unable] {
         session.send_sharing(frame).await?;
-        session.sharing().await?;
+        let reply = session.sharing().await?;
+        if reply.kind == Some(CANCEL) {
+            return Ok(Sent::Declined);
+        }
     }
     match payload {
         Payload::Files(paths) => send_files(session, paths, progress).await,
@@ -350,11 +353,19 @@ async fn offer(session: &mut Session, introduction: Introduction) -> io::Result<
             ..Default::default()
         })
         .await?;
-    let reply = session.sharing().await?;
-    if reply.kind != Some(RESPONSE) {
-        return Err(bad("expected an answer to the offer"));
+    loop {
+        let reply = session.sharing().await?;
+        match reply.kind {
+            Some(RESPONSE) => {
+                return Ok(reply.connection_response.and_then(|r| r.status) == Some(ACCEPT));
+            }
+            Some(CANCEL) => return Ok(false),
+            // Ignore any trailing informational sharing frames (e.g. extra paired-key/certificate notices).
+            Some(PAIRED_KEY_ENCRYPTION) | Some(PAIRED_KEY_RESULT) => continue,
+            other if other.is_some_and(|k| k > CANCEL) => continue,
+            _ => return Err(bad("expected an answer to the offer")),
+        }
     }
-    Ok(reply.connection_response.and_then(|r| r.status) == Some(ACCEPT))
 }
 
 async fn send_files(
@@ -582,5 +593,72 @@ mod tests {
             check(vec![], vec![text(9, 5)]).is_none(),
             "Wi-Fi credentials and the like"
         );
+    }
+
+    #[tokio::test]
+    async fn offer_ignores_trailing_pairing_frames_before_accept() {
+        use crate::{proto::sharing, session::Stream, ukey2::Server};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_fut = tokio::spawn(async move {
+            let mut stream = Stream::lan(tokio::net::TcpStream::connect(addr).await.unwrap());
+            let (secure, _pin) =
+                crate::session::connect(&mut stream, "SND1", b"sender", vec![nearby::WIFI_LAN], Duration::from_secs(5))
+                    .await
+                    .unwrap();
+            let mut session = Session::new(stream, secure, Duration::from_secs(5), None);
+            let intro = Introduction {
+                files: vec![],
+                texts: vec![TextMetadata {
+                    title: Some(b"https://example.com".to_vec()),
+                    kind: Some(URL),
+                    payload_id: Some(77),
+                    size: Some(19),
+                    id: Some(1),
+                }],
+                start_transfer: Some(true),
+            };
+            offer(&mut session, intro).await.unwrap()
+        });
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut srv_stream = Stream::lan(tcp);
+        let _req = srv_stream.frame(Duration::from_secs(5)).await.unwrap();
+        let client_init = srv_stream.frame(Duration::from_secs(5)).await.unwrap();
+        let srv = Server::new(&client_init).unwrap();
+        srv_stream.send(&srv.server_init).await.unwrap();
+        let (srv_chan, _) = srv
+            .finish(&srv_stream.frame(Duration::from_secs(5)).await.unwrap())
+            .unwrap();
+        srv_stream
+            .send(&nearby::wire(nearby::V1Frame {
+                kind: Some(nearby::CONNECTION_RESPONSE),
+                connection_response: Some(nearby::ConnectionResponse {
+                    status: Some(0),
+                    response: Some(nearby::ACCEPT),
+                    os_info: None,
+                }),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        let peer_resp = srv_stream.frame(Duration::from_secs(5)).await.unwrap();
+        assert!(nearby::parse(&peer_resp).is_some());
+        let mut srv_session = Session::new(srv_stream, srv_chan, Duration::from_secs(5), None);
+        let intro_frame = srv_session.sharing().await.unwrap();
+        assert_eq!(intro_frame.kind, Some(INTRODUCTION));
+        // Send an extra PAIRED_KEY_RESULT before ACCEPT to verify offer() skips trailing pairing frames.
+        srv_session
+            .send_sharing(sharing::V1Frame {
+                kind: Some(PAIRED_KEY_RESULT),
+                paired_key_result: Some(sharing::PairedKeyResult {
+                    status: Some(sharing::UNABLE),
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        srv_session.send_sharing(respond(true)).await.unwrap();
+        let accepted = client_fut.await.unwrap();
+        assert!(accepted);
     }
 }

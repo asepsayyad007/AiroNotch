@@ -12,6 +12,7 @@ namespace AiroSharePlay.App;
 public partial class AirPlayWindow : Window
 {
     readonly Action? _onUserClose;
+    readonly bool _isChromecast;
     IntPtr _hwnd;
     IntPtr _webviewModule;
     ICoreWebView2Controller? _controller;
@@ -28,6 +29,7 @@ public partial class AirPlayWindow : Window
     public AirPlayWindow(Action? onUserClose = null, bool isChromecast = false)
     {
         _onUserClose = onUserClose;
+        _isChromecast = isChromecast;
         InitializeComponent();
         if (isChromecast)
         {
@@ -57,7 +59,17 @@ public partial class AirPlayWindow : Window
 
     public void SetSession(string? deviceName, bool mirroring)
     {
-        Title = string.IsNullOrWhiteSpace(deviceName) ? "AirPlay" : $"AirPlay · {deviceName}";
+        if (_isChromecast)
+        {
+            var clean = string.IsNullOrWhiteSpace(deviceName) ? "Chromecast" : deviceName.Trim();
+            Title = clean.StartsWith("Cast", StringComparison.OrdinalIgnoreCase)
+                ? $"AiroNotch · {clean}"
+                : $"AiroNotch Cast · {clean}";
+        }
+        else
+        {
+            Title = string.IsNullOrWhiteSpace(deviceName) ? "AirPlay" : $"AirPlay · {deviceName}";
+        }
         if (!mirroring) _lastVideoSize = default;
     }
 

@@ -145,4 +145,5 @@ public sealed record PluginCallRecord(
     string DeviceName,
     PluginCallState State,
     bool Muted,
-    DateTimeOffset StartedAtUtc);
+    DateTimeOffset StartedAtUtc,
+    bool IsSilent = false);

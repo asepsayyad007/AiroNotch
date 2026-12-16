@@ -17,6 +17,7 @@ public sealed class BluetoothCallService
     string _lastDialStatus = "";
 
     public event Action<PluginCallRecord?>? CallChanged;
+    public Func<PluginCallRecord, bool>? CallFilterPredicate { get; set; }
 
     public string LastDialStatus
     {
@@ -41,6 +42,10 @@ public sealed class BluetoothCallService
 
     public void UpdateFromPlugin(PluginCallRecord record)
     {
+        if (record.State != PluginCallState.Idle &&
+            CallFilterPredicate is { } filter &&
+            !filter(record))
+            return;
         lock (_gate)
         {
             if (record.State == PluginCallState.Idle)
@@ -186,6 +191,15 @@ public sealed class BluetoothCallService
                                 _currentCall = null;
                                 _lastDialStatus = $"Call ended · {displayName}";
                                 changed = true;
+                            }
+                            else if (upd is HfpCallUpdateKind.InBandRingtoneMuted or HfpCallUpdateKind.InBandRingtoneActive)
+                            {
+                                bool silent = upd == HfpCallUpdateKind.InBandRingtoneMuted;
+                                if (_currentCall.IsSilent != silent)
+                                {
+                                    _currentCall = _currentCall with { IsSilent = silent };
+                                    changed = true;
+                                }
                             }
                         }
                         if (changed) CallChanged?.Invoke(CurrentCall);

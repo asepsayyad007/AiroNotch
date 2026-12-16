@@ -31,7 +31,8 @@ public sealed record AncsPhoneNotification(
     string Message,
     bool IsMessage,
     DateTimeOffset ReceivedAtUtc,
-    bool IsPreExisting = false);
+    bool IsPreExisting = false,
+    bool IsSilent = false);
 
 public sealed record AncsNotificationDetails(
     uint Uid,
@@ -246,6 +247,7 @@ public sealed class AncsCallTracker
         public DateTimeOffset? RingEndedAt;
         public DateTimeOffset? StartedAt;
         public PluginCallState State;
+        public bool IsSilent;
     }
 
     public PluginCallRecord? OnNotification(AncsNotificationHeader header, string deviceName)
@@ -269,7 +271,13 @@ public sealed class AncsCallTracker
                         DeviceName = deviceName,
                         RingingAt = now,
                         State = PluginCallState.Incoming,
+                        IsSilent = header.IsSilent,
                     };
+                    return ToRecord(_ringing);
+                }
+                if (header.EventId == AncsProtocol.EventModified && _ringing?.Uid == header.Uid)
+                {
+                    _ringing.IsSilent = header.IsSilent;
                     return ToRecord(_ringing);
                 }
                 if (header.EventId == AncsProtocol.EventRemoved && _ringing?.Uid == header.Uid)
@@ -348,7 +356,8 @@ public sealed class AncsCallTracker
         DeviceName: s.DeviceName,
         State: s.State,
         Muted: false,
-        StartedAtUtc: s.StartedAt ?? s.RingingAt);
+        StartedAtUtc: s.StartedAt ?? s.RingingAt,
+        IsSilent: s.IsSilent);
 }
 
 /// <summary>
@@ -364,6 +373,7 @@ public sealed class AppleAncsService : IDisposable
 
     CancellationTokenSource? _cts;
     BluetoothLEDevice? _device;
+    GattSession? _gattSession;
     GattCharacteristic? _controlPoint;
     GattCharacteristic? _notificationSource;
     GattCharacteristic? _dataSource;
@@ -372,6 +382,7 @@ public sealed class AppleAncsService : IDisposable
 
     public bool IsConnected { get; private set; }
     public string ConnectedDeviceName { get; private set; } = "";
+    public ulong ConnectedBluetoothAddress { get; private set; }
     public string ModelNumber { get; private set; } = "";
     public string ManufacturerName { get; private set; } = "";
     public int? BatteryPercent { get; private set; }
@@ -382,6 +393,7 @@ public sealed class AppleAncsService : IDisposable
     public event Action<uint>? NotificationRemoved;
     public event Action? DeviceInfoChanged;
     public event Action<string>? Log;
+    public Func<string, ulong, string, bool>? DeviceAccessPredicate { get; set; }
     public Func<BluetoothLEDevice, CancellationToken, Task>? BleConnectedHookAsync { get; set; }
     public Func<Task>? BlePollTickHookAsync { get; set; }
     public Action? BleDisconnectedHook { get; set; }
@@ -471,13 +483,13 @@ public sealed class AppleAncsService : IDisposable
             try
             {
                 bool connected = await TryConnectOnceAsync(ct).ConfigureAwait(false);
-                backoffMs = connected ? 2500 : Math.Min(15000, backoffMs + 2500);
+                backoffMs = connected ? 3000 : Math.Min(30000, backoffMs + 5000);
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
             {
                 Log?.Invoke($"ANCS loop error: {ex.Message}");
-                backoffMs = Math.Min(15000, backoffMs + 2500);
+                backoffMs = Math.Min(30000, backoffMs + 5000);
             }
             await Task.Delay(backoffMs, ct).ConfigureAwait(false);
         }
@@ -495,20 +507,40 @@ public sealed class AppleAncsService : IDisposable
             if (string.IsNullOrWhiteSpace(info.Name)) continue;
 
             BluetoothLEDevice? dev = null;
+            GattSession? session = null;
             try
             {
                 dev = await BluetoothLEDevice.FromIdAsync(info.Id);
                 if (dev is null) continue;
 
+                var candidateName = string.IsNullOrWhiteSpace(dev.Name) ? info.Name : dev.Name;
+                if (DeviceAccessPredicate is { } gate && !gate(candidateName, dev.BluetoothAddress, info.Id))
+                {
+                    Log?.Invoke($"ANCS blocked unapproved Windows device: {candidateName}");
+                    dev.Dispose();
+                    continue;
+                }
+
                 try { await dev.RequestAccessAsync().AsTask(ct).ConfigureAwait(false); } catch { }
+                try
+                {
+                    session = await GattSession.FromDeviceIdAsync(dev.BluetoothDeviceId).AsTask(ct).ConfigureAwait(false);
+                    if (session is not null)
+                        session.MaintainConnection = true;
+                }
+                catch { }
 
                 var ancsResult = await dev.GetGattServicesForUuidAsync(AncsProtocol.AncsServiceUuid, BluetoothCacheMode.Uncached);
                 if (ancsResult.Status != GattCommunicationStatus.Success || ancsResult.Services.Count == 0)
+                {
+                    _ = await dev.GetGattServicesAsync(BluetoothCacheMode.Uncached);
                     ancsResult = await dev.GetGattServicesForUuidAsync(AncsProtocol.AncsServiceUuid, BluetoothCacheMode.Cached);
+                }
 
                 if (ancsResult.Status != GattCommunicationStatus.Success || ancsResult.Services.Count == 0)
                 {
                     Log?.Invoke($"ANCS unavailable on {info.Name}: status={ancsResult.Status}, services={ancsResult.Services.Count}");
+                    session?.Dispose();
                     dev.Dispose();
                     continue;
                 }
@@ -566,15 +598,18 @@ public sealed class AppleAncsService : IDisposable
                     ds.ValueChanged -= OnDataSourceValueChanged;
                     dev.ConnectionStatusChanged -= OnStatusChanged;
                     ancsSvc.Dispose();
+                    session?.Dispose();
                     dev.Dispose();
                     continue;
                 }
 
                 _device = dev;
+                _gattSession = session;
                 _controlPoint = cp;
                 _notificationSource = ns;
                 _dataSource = ds;
                 ConnectedDeviceName = dev.Name ?? info.Name;
+                ConnectedBluetoothAddress = dev.BluetoothAddress;
                 IsConnected = true;
                 Log?.Invoke($"ANCS connected to {ConnectedDeviceName} (DS={dsStatus}, NS={nsStatus})");
 
@@ -833,7 +868,8 @@ public sealed class AppleAncsService : IDisposable
             textBody,
             isMsg,
             DateTimeOffset.UtcNow,
-            hdr?.IsPreExisting ?? false));
+            hdr?.IsPreExisting ?? false,
+            hdr?.IsSilent ?? false));
     }
 
     public static string FriendlyAppName(string? bundleId) => (bundleId ?? "") switch
@@ -884,6 +920,7 @@ public sealed class AppleAncsService : IDisposable
         Windows.Foundation.TypedEventHandler<BluetoothLEDevice, object> statusHandler)
     {
         IsConnected = false;
+        ConnectedBluetoothAddress = 0;
         BatteryPercent = null;
         HardwareIsCharging = null;
         try { ns.ValueChanged -= OnNotificationSourceValueChanged; } catch { }
@@ -892,8 +929,10 @@ public sealed class AppleAncsService : IDisposable
         try { if (_batteryPowerState is not null) _batteryPowerState.ValueChanged -= OnBatteryPowerStateChanged; } catch { }
         try { dev.ConnectionStatusChanged -= statusHandler; } catch { }
         try { ancsSvc.Dispose(); } catch { }
+        try { _gattSession?.Dispose(); } catch { }
         try { dev.Dispose(); } catch { }
         _device = null;
+        _gattSession = null;
         _controlPoint = null;
         _notificationSource = null;
         _dataSource = null;

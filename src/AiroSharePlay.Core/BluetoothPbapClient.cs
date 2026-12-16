@@ -122,10 +122,16 @@ public sealed class BluetoothContactsStore
 
     public void RecordCallEntry(string? rawNumber, string? name, string callType)
     {
-        var cleanPhone = BluetoothCallService.SanitizePhoneNumber(rawNumber);
-        if (cleanPhone.Length < 3 && !string.IsNullOrWhiteSpace(name))
-            cleanPhone = BluetoothCallService.SanitizePhoneNumber(name);
-        if (string.IsNullOrEmpty(cleanPhone) && string.IsNullOrWhiteSpace(name)) return;
+        var strippedNumber = StripDirectionalControls(rawNumber);
+        var strippedName = StripDirectionalControls(name);
+        if (IsGenericCallPlaceholder(strippedName))
+            strippedName = "";
+
+        var cleanPhone = BluetoothCallService.SanitizePhoneNumber(strippedNumber);
+        if (cleanPhone.Length < 3 && !string.IsNullOrWhiteSpace(strippedName))
+            cleanPhone = BluetoothCallService.SanitizePhoneNumber(strippedName);
+        if (string.IsNullOrEmpty(cleanPhone) && string.IsNullOrWhiteSpace(strippedName))
+            return;
 
         var now = DateTime.Now;
         var rawTs = now.ToString("yyyyMMdd'T'HHmmss", CultureInfo.InvariantCulture);
@@ -133,7 +139,11 @@ public sealed class BluetoothContactsStore
         string resolvedName;
         lock (_gate)
         {
-            resolvedName = ResolveContactNameLocked(name, cleanPhone);
+            resolvedName = ResolveContactNameLocked(strippedName, cleanPhone);
+            if (string.IsNullOrWhiteSpace(resolvedName) && string.IsNullOrWhiteSpace(cleanPhone))
+                return;
+            if (string.IsNullOrWhiteSpace(resolvedName))
+                resolvedName = cleanPhone;
             _recentCalls.Insert(0, new BluetoothRecentCallItem(resolvedName, cleanPhone, NormalizeCallType(callType), tsText, rawTs));
             if (_recentCalls.Count > 120)
                 _recentCalls.RemoveRange(120, _recentCalls.Count - 120);
@@ -141,6 +151,24 @@ public sealed class BluetoothContactsStore
         }
         Changed?.Invoke();
     }
+
+    internal static string StripDirectionalControls(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        var sb = new StringBuilder(text.Length);
+        foreach (char ch in text)
+        {
+            if (ch is '\u200E' or '\u200F' or '\uFEFF' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'))
+                continue;
+            sb.Append(ch);
+        }
+        return sb.ToString().Trim();
+    }
+
+    static bool IsGenericCallPlaceholder(string text) =>
+        string.Equals(text, "Phone", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(text, "Missed Call", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(text, "Incoming Call", StringComparison.OrdinalIgnoreCase);
 
     public void ClearRecentCalls()
     {
@@ -150,6 +178,52 @@ public sealed class BluetoothContactsStore
             _recentsStatus = "";
         }
         Changed?.Invoke();
+    }
+
+    public BluetoothContactItem? FindContact(string? nameOrPhone)
+    {
+        var clean = StripDirectionalControls(nameOrPhone);
+        if (string.IsNullOrWhiteSpace(clean)) return null;
+        lock (_gate)
+        {
+            return _contacts.FirstOrDefault(c =>
+                string.Equals(c.Name.Trim(), clean, StringComparison.OrdinalIgnoreCase) ||
+                SamePhoneOrSuffix(c.Phone, clean));
+        }
+    }
+
+    public string ResolveContactName(string? nameOrPhone)
+    {
+        lock (_gate) return ResolveContactName(_contacts, nameOrPhone);
+    }
+
+    public static string ResolveContactName(IReadOnlyList<BluetoothContactItem>? contacts, string? nameOrPhone)
+    {
+        var clean = StripDirectionalControls(nameOrPhone);
+        if (clean.StartsWith("tel:", StringComparison.OrdinalIgnoreCase))
+            clean = clean[4..].Trim();
+        if (string.IsNullOrWhiteSpace(clean)) return "";
+        if (contacts is null || contacts.Count == 0 || !LooksLikePhoneAddressing(clean))
+            return clean;
+
+        var match = contacts.FirstOrDefault(c => SamePhoneOrSuffix(c.Phone, clean) && !string.IsNullOrWhiteSpace(c.Name));
+        return match is not null ? match.Name.Trim() : clean;
+    }
+
+    public static bool PhonesMatch(string? a, string? b)
+        => !string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) && SamePhoneOrSuffix(a, b);
+
+    static bool LooksLikePhoneAddressing(string value)
+    {
+        var sanitized = BluetoothCallService.SanitizePhoneNumber(value);
+        if (sanitized.Length < 3 || !sanitized.Any(char.IsDigit))
+            return false;
+        foreach (char ch in value.Trim())
+        {
+            if (char.IsLetter(ch))
+                return false;
+        }
+        return true;
     }
 
     string ResolveContactNameLocked(string? candidateName, string cleanPhone)
@@ -174,16 +248,19 @@ public sealed class BluetoothContactsStore
             else
                 FinalizeContactsStatus(tried: candidateAddresses.Any(a => a != 0) ? 1 : 0, totalPulled: 0);
 
+            var parsedRecents = new List<BluetoothRecentCallItem>();
             if (!string.IsNullOrWhiteSpace(recVcf))
             {
                 IReadOnlyList<BluetoothContactItem> known;
                 lock (_gate) known = _contacts.ToArray();
-                ApplyParsedRecents(ParseVcfRecentCalls(recVcf, known, "Incoming"), tried: 1);
+                parsedRecents.AddRange(ParseVcfRecentCalls(recVcf, known, "Incoming"));
+                AppLogger.Write("pbap", $"PBAP cch.vcf parsed {parsedRecents.Count} recent call(s) from {recVcf.Length} chars");
             }
+
+            if (parsedRecents.Count > 0)
+                ApplyParsedRecents(parsedRecents, tried: 1);
             else
-            {
                 await SyncRecentCallsUnlockedAsync(candidateAddresses, ct).ConfigureAwait(false);
-            }
         }
         finally
         {
@@ -253,25 +330,14 @@ public sealed class BluetoothContactsStore
             tried++;
             try
             {
-                var cch = await FetchPbapVcardAsync(addr, ["telecom/cch.vcf"], filterProps: false, ct).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(cch))
-                    collected.AddRange(ParseVcfRecentCalls(cch, known, "Incoming"));
-
-                if (collected.Count == 0)
+                var fetched = await FetchPbapRecentsSessionAsync(addr, ct).ConfigureAwait(false);
+                foreach (var (path, fallbackType, vcf) in fetched)
                 {
-                    foreach (var (path, fallbackType) in new[]
-                    {
-                        ("telecom/ich.vcf", "Incoming"),
-                        ("telecom/och.vcf", "Outgoing"),
-                        ("telecom/mch.vcf", "Missed"),
-                    })
-                    {
-                        var part = await FetchPbapVcardAsync(addr, [path], filterProps: false, ct).ConfigureAwait(false);
-                        if (!string.IsNullOrWhiteSpace(part))
-                            collected.AddRange(ParseVcfRecentCalls(part, known, fallbackType));
-                    }
+                    if (string.IsNullOrWhiteSpace(vcf)) continue;
+                    var parsed = ParseVcfRecentCalls(vcf, known, fallbackType);
+                    AppLogger.Write("pbap", $"PBAP {path} parsed {parsed.Count} call(s) from {vcf.Length} chars");
+                    collected.AddRange(parsed);
                 }
-
                 if (collected.Count > 0) break;
             }
             catch (Exception ex)
@@ -494,7 +560,7 @@ public sealed class BluetoothContactsStore
         using var ownedSock = sock;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(22));
+        timeout.CancelAfter(TimeSpan.FromSeconds(32));
         using var cancelClose = timeout.Token.Register(() => { try { ownedSock.Dispose(); } catch { } });
 
         using var inStream = sock.InputStream.AsStreamForRead();
@@ -525,6 +591,95 @@ public sealed class BluetoothContactsStore
 
         try { await Task.Delay(250, ct).ConfigureAwait(false); } catch { }
         return (contactsVcf, recentsVcf);
+    }
+
+    static async Task<List<(string Path, string FallbackType, string? Vcf)>> FetchPbapRecentsSessionAsync(
+        ulong btAddr, CancellationToken ct)
+    {
+        var results = new List<(string Path, string FallbackType, string? Vcf)>();
+        using var dev = await BluetoothDevice.FromBluetoothAddressAsync(btAddr).AsTask(ct).ConfigureAwait(false);
+        if (dev is null) return results;
+
+        var res = await dev.GetRfcommServicesForIdAsync(RfcommServiceId.FromUuid(PbapServiceUuid), BluetoothCacheMode.Uncached).AsTask(ct).ConfigureAwait(false);
+        var svc = res.Services.FirstOrDefault();
+        if (svc is null) return results;
+
+        try { await svc.RequestAccessAsync().AsTask(ct).ConfigureAwait(false); } catch { }
+
+        StreamSocket? sock = null;
+        foreach (var level in new[]
+        {
+            svc.ProtectionLevel,
+            SocketProtectionLevel.BluetoothEncryptionWithAuthentication,
+            SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication,
+        }.Distinct())
+        {
+            var candidate = new StreamSocket();
+            try
+            {
+                using var t = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                t.CancelAfter(TimeSpan.FromSeconds(5));
+                await candidate.ConnectAsync(svc.ConnectionHostName, svc.ConnectionServiceName, level).AsTask(t.Token).ConfigureAwait(false);
+                sock = candidate;
+                break;
+            }
+            catch
+            {
+                candidate.Dispose();
+            }
+        }
+        if (sock is null) return results;
+        using var ownedSock = sock;
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        using var cancelClose = timeout.Token.Register(() => { try { ownedSock.Dispose(); } catch { } });
+
+        using var inStream = sock.InputStream.AsStreamForRead();
+        using var outStream = sock.OutputStream.AsStreamForWrite();
+
+        var connectReq = BuildObexConnectPacket();
+        await outStream.WriteAsync(connectReq, timeout.Token).ConfigureAwait(false);
+        await outStream.FlushAsync(timeout.Token).ConfigureAwait(false);
+        var connectResp = await ReadObexPacketAsync(inStream, timeout.Token).ConfigureAwait(false);
+        if (connectResp is null || connectResp[0] != 0xA0)
+        {
+            AppLogger.Write("pbap", $"PBAP recents OBEX CONNECT rejected: 0x{(connectResp is { Length: > 0 } ? connectResp[0].ToString("X2") : "none")}");
+            return results;
+        }
+
+        uint? connId = ExtractConnectionId(connectResp);
+        var cch = await FetchSingleObexObjectAsync(inStream, outStream, connId, "telecom/cch.vcf", filterProps: false, timeout.Token, ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(cch))
+        {
+            results.Add(("telecom/cch.vcf", "Incoming", cch));
+        }
+        else
+        {
+            foreach (var (path, fallbackType) in new[]
+            {
+                ("telecom/ich.vcf", "Incoming"),
+                ("telecom/och.vcf", "Outgoing"),
+                ("telecom/mch.vcf", "Missed"),
+            })
+            {
+                if (timeout.IsCancellationRequested) break;
+                var part = await FetchSingleObexObjectAsync(inStream, outStream, connId, path, filterProps: false, timeout.Token, ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(part))
+                    results.Add((path, fallbackType, part));
+            }
+        }
+
+        try
+        {
+            var disc = BuildObexDisconnect(connId);
+            await outStream.WriteAsync(disc, timeout.Token).ConfigureAwait(false);
+            await outStream.FlushAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch { }
+
+        try { await Task.Delay(200, ct).ConfigureAwait(false); } catch { }
+        return results;
     }
 
     static async Task<string?> FetchSingleObexObjectAsync(
@@ -805,7 +960,11 @@ public sealed class BluetoothContactsStore
         var list = new List<BluetoothRecentCallItem>();
         if (string.IsNullOrWhiteSpace(vcf)) return list;
 
-        var normalized = vcf.Replace("\r\n ", "").Replace("\r\n\t", "").Replace("\n ", "").Replace("\n\t", "");
+        var normalized = vcf.TrimStart('\uFEFF')
+            .Replace("\r\n ", "")
+            .Replace("\r\n\t", "")
+            .Replace("\n ", "")
+            .Replace("\n\t", "");
         string? curName = null;
         string? curPhone = null;
         string curType = NormalizeCallType(defaultCallType);
@@ -814,7 +973,8 @@ public sealed class BluetoothContactsStore
 
         foreach (var rawLine in normalized.Split(["\r\n", "\n"], StringSplitOptions.None))
         {
-            var line = rawLine.Trim();
+            var line = StripVcardGroup(rawLine.Trim());
+            if (line.Length == 0) continue;
             if (line.Equals("BEGIN:VCARD", StringComparison.OrdinalIgnoreCase))
             {
                 curName = null;
@@ -862,15 +1022,16 @@ public sealed class BluetoothContactsStore
                 if (colon >= 0 && string.IsNullOrEmpty(curPhone))
                     curPhone = line[(colon + 1)..].Trim();
             }
-            else if (line.StartsWith("X-IRMC-CALL-DATETIME", StringComparison.OrdinalIgnoreCase))
+            else if (line.StartsWith("X-IRMC-CALL-DATETIME", StringComparison.OrdinalIgnoreCase) ||
+                     line.StartsWith("CALL-DATETIME", StringComparison.OrdinalIgnoreCase))
             {
                 int colon = line.IndexOf(':');
                 if (colon >= 0)
                 {
                     var hdr = line[..colon].ToUpperInvariant();
-                    if (hdr.Contains("DIALED")) curType = "Outgoing";
+                    if (hdr.Contains("DIALED") || hdr.Contains("OUTGOING")) curType = "Outgoing";
                     else if (hdr.Contains("MISSED")) curType = "Missed";
-                    else if (hdr.Contains("RECEIVED")) curType = "Incoming";
+                    else if (hdr.Contains("RECEIVED") || hdr.Contains("INCOMING")) curType = "Incoming";
 
                     var val = line[(colon + 1)..].Trim();
                     (curRawTs, curTsText) = ParseIrmcTimestamp(val);
@@ -879,6 +1040,17 @@ public sealed class BluetoothContactsStore
         }
 
         return list.OrderByDescending(r => r.RawTimestamp, StringComparer.Ordinal).ToList();
+    }
+
+    static string StripVcardGroup(string line)
+    {
+        int dot = line.IndexOf('.');
+        int colon = line.IndexOf(':');
+        int semi = line.IndexOf(';');
+        int delim = (colon >= 0 && semi >= 0) ? Math.Min(colon, semi) : Math.Max(colon, semi);
+        if (dot > 0 && (delim < 0 || dot < delim))
+            return line[(dot + 1)..];
+        return line;
     }
 
     static string NormalizeCallType(string? callType)
@@ -903,6 +1075,11 @@ public sealed class BluetoothContactsStore
         }
         if (DateTime.TryParseExact(t, "yyyyMMdd'T'HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
             return (localDt.ToString("yyyyMMdd'T'HHmmss", CultureInfo.InvariantCulture), FormatRecentTimestamp(localDt));
+        if (DateTimeOffset.TryParse(t, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+        {
+            var local = dto.LocalDateTime;
+            return (local.ToString("yyyyMMdd'T'HHmmss", CultureInfo.InvariantCulture), FormatRecentTimestamp(local));
+        }
         return (t, t);
     }
 

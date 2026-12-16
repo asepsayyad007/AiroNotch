@@ -61,6 +61,7 @@ public sealed class QuickShareBluetooth : IDisposable
     string _deviceName = Environment.MachineName;
     byte[] _endpointId = [];
     DateTime _lastFastInitLog = DateTime.MinValue;
+    DateTime _lastExtAdvPeerUtc = DateTime.MinValue;
     int _pyBtRxPort;
     ulong _localBtAddr;
     bool _extAdvSupported;
@@ -79,6 +80,7 @@ public sealed class QuickShareBluetooth : IDisposable
 
     public int ProxyPort { get; }
     public string ProxyToken { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+    public bool HasConfiguredRxPort { get { lock (_lock) return _pyBtRxPort > 0 && _enabled; } }
 
     public QuickShareBluetooth(
         Action<BlePeer> onPeer,
@@ -129,10 +131,9 @@ public sealed class QuickShareBluetooth : IDisposable
                 _endpointId = endpointId.ToArray();
                 _advVersion++;
             }
-            if (pyBtRxPort is > 0) _pyBtRxPort = pyBtRxPort.Value;
+            if (pyBtRxPort.HasValue) _pyBtRxPort = pyBtRxPort.Value;
             if (!enabled)
             {
-                _pyBtRxPort = 0;
                 if (_enabled) _advVersion++;
             }
             _enabled = enabled;
@@ -541,7 +542,7 @@ public sealed class QuickShareBluetooth : IDisposable
         var net = tcp.GetStream();
         ulong btAddr;
         using var dial = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        dial.CancelAfter(TimeSpan.FromSeconds(12));
+        dial.CancelAfter(TimeSpan.FromSeconds(24));
         try
         {
             // The proxy sends no payload until it receives the OK line.
@@ -622,6 +623,8 @@ public sealed class QuickShareBluetooth : IDisposable
                         }
                         try
                         {
+                            if (resumeWatcher)
+                                await Task.Delay(150, dial.Token);
                             device = await BluetoothDevice.FromBluetoothAddressAsync(btAddr).AsTask(dial.Token)
                                 ?? throw new IOException("Bluetooth device unavailable");
                             connectedSock = null;
@@ -629,8 +632,9 @@ public sealed class QuickShareBluetooth : IDisposable
                             foreach (var (delayMs, cacheMode, level) in new (int, BluetoothCacheMode, SocketProtectionLevel)[]
                             {
                                 (0, BluetoothCacheMode.Uncached, SocketProtectionLevel.PlainSocket),
-                                (400, BluetoothCacheMode.Uncached, SocketProtectionLevel.PlainSocket),
-                                (250, BluetoothCacheMode.Cached, SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication),
+                                (350, BluetoothCacheMode.Uncached, SocketProtectionLevel.PlainSocket),
+                                (250, BluetoothCacheMode.Uncached, SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication),
+                                (200, BluetoothCacheMode.Cached, SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication),
                             })
                             {
                                 if (dial.Token.IsCancellationRequested) break;
@@ -642,7 +646,7 @@ public sealed class QuickShareBluetooth : IDisposable
                                 var service = services.FirstOrDefault();
                                 if (service is null)
                                 {
-                                    lastDialEx = new IOException($"RFCOMM service unavailable ({result.Error})");
+                                    lastDialEx = new IOException($"RFCOMM service unavailable ({result.Error}, {cacheMode})");
                                     continue;
                                 }
                                 var candidate = new StreamSocket();
@@ -653,9 +657,10 @@ public sealed class QuickShareBluetooth : IDisposable
                                     connectedSock = candidate;
                                     break;
                                 }
-                                catch (Exception ex) when ((uint)ex.HResult is 0x80072743 or 0x8007274D && !dial.Token.IsCancellationRequested)
+                                catch (Exception ex) when (IsRetryableRfcommError(ex) && !dial.Token.IsCancellationRequested)
                                 {
                                     lastDialEx = ex;
+                                    _log($"Quick Share BT RFCOMM attempt ({cacheMode}/{level}) failed: 0x{ex.HResult:X8}");
                                     candidate.Dispose();
                                 }
                                 catch
@@ -665,7 +670,7 @@ public sealed class QuickShareBluetooth : IDisposable
                                 }
                             }
                             if (connectedSock is null)
-                                throw lastDialEx ?? new IOException("RFCOMM connection failed after retries (0x80072743)");
+                                throw lastDialEx ?? new IOException("RFCOMM connection failed after retries");
                             btInput = connectedSock.InputStream;
                             btOutput = connectedSock.OutputStream;
                         }
@@ -715,6 +720,15 @@ public sealed class QuickShareBluetooth : IDisposable
         catch (Exception e) when (ct.IsCancellationRequested || e is OperationCanceledException or ObjectDisposedException or IOException) { }
         catch (Exception e) { _log($"Quick Share BT RFCOMM proxy: {e.GetType().Name}: {e.Message} ({e.HResult:X8})"); }
     }
+
+    static bool IsRetryableRfcommError(Exception ex) => (uint)ex.HResult is
+        0x80072743 or // WSAEHOSTUNREACH
+        0x8007274C or // WSAETIMEDOUT
+        0x8007274D or // WSAECONNREFUSED
+        0x80072745 or // WSAECONNABORTED
+        0x80072746 or // WSAECONNRESET
+        0x80070490 or // Element not found (stale SDP record)
+        0x80070005;   // E_ACCESSDENIED (unencrypted attempt on paired host)
 
     static async Task PumpBidirectionalAsync(
         IInputStream input,
@@ -962,6 +976,8 @@ public sealed class QuickShareBluetooth : IDisposable
                 // 1) Try direct Extended Advertisement decode first
                 if (TryParseMediumAdvertisement(svcData, out var directPeer, out string reason))
                 {
+                    if (IsPublicRfcommPeer(directPeer))
+                        lock (_lock) _lastExtAdvPeerUtc = DateTime.UtcNow;
                     ReportDiscoveredPeer(directPeer, "ext", addr);
                     continue;
                 }
@@ -972,13 +988,16 @@ public sealed class QuickShareBluetooth : IDisposable
                     continue;
                 }
 
-                // When both our adapter and the peer support BLE Extended Advertisements, the full
-                // medium advertisement arrives passively via 0xFEF3 Extended Adv. Opening active GATT
-                // connections on Windows resolves dual-mode phone RPAs via IRK and can trigger OS
-                // link-key authentication / Bluetooth pairing prompts on stale bonds.
+                // Prefer passive BLE Extended Advertisements when supported, but fall back to
+                // cooldown-gated GATT slot reads if Windows hasn't delivered an ext peer recently.
                 bool localExtAdv;
-                lock (_lock) localExtAdv = _extAdvSupported;
-                if (!ShouldFetchGattSlots(localExtAdv, peerExtAdv))
+                bool recentExtPeer;
+                lock (_lock)
+                {
+                    localExtAdv = _extAdvSupported;
+                    recentExtPeer = (DateTime.UtcNow - _lastExtAdvPeerUtc).TotalSeconds < 2.5;
+                }
+                if (!ShouldFetchGattSlots(localExtAdv, peerExtAdv) && recentExtPeer)
                     continue;
 
                 var addrType = args.BluetoothAddressType;

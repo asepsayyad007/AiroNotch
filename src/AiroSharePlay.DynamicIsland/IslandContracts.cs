@@ -20,7 +20,8 @@ public sealed record IslandCallItem(
     string DeviceName,
     string State, // Incoming | Outgoing | Active
     bool Muted,
-    string DurationText);
+    string DurationText,
+    bool IsSilent = false);
 
 public sealed record IslandPeerItem(
     string Id,
@@ -145,7 +146,8 @@ public sealed record IslandBluetoothDeviceItem(
     string Manufacturer = "",
     string Transport = "",
     bool IsCharging = false,
-    int ChargeDelta = 0);
+    int ChargeDelta = 0,
+    bool IsBatteryPending = false);
 
 public sealed record IslandBluetoothNearbyItem(
     string Id,
@@ -183,7 +185,8 @@ public sealed record IslandBluetoothNotificationItem(
     string Title,
     string Message,
     string TimestampText,
-    bool IsMessage);
+    bool IsMessage,
+    bool IsSilent = false);
 
 public sealed record IslandBluetoothMessageItem(
     string Id,
@@ -194,6 +197,28 @@ public sealed record IslandBluetoothMessageItem(
     string SourceApp,
     string TimestampText,
     bool IsUnread = false);
+
+public sealed record IslandBluetoothApprovedProfileItem(
+    string ProfileKey,
+    string Name,
+    string Kind,
+    ulong BluetoothAddress,
+    bool IsConnected,
+    int? BatteryPercent,
+    bool IsCharging,
+    bool AutoConnect,
+    bool AllowCalls,
+    bool AllowMessagesAndContacts,
+    bool AllowNotifications,
+    bool AllowMediaAndBattery);
+
+public sealed record IslandBluetoothBlockedItem(
+    string Id,
+    string Name,
+    string Kind,
+    ulong BluetoothAddress,
+    bool IsBle,
+    string Reason);
 
 public sealed record IslandBluetoothSnapshot(
     bool IsScanning,
@@ -214,7 +239,16 @@ public sealed record IslandBluetoothSnapshot(
     bool IsSyncingRecents = false,
     bool IsSyncingMessages = false,
     int UnreadMessages = 0,
-    int UnreadMissedCalls = 0);
+    int UnreadMissedCalls = 0,
+    string LastDeviceName = "",
+    bool IsAutoConnecting = false,
+    bool AutoConnectEnabled = true,
+    bool CanRetryLastDevice = false,
+    bool StrictProfileOnly = true,
+    IReadOnlyList<IslandBluetoothApprovedProfileItem>? ApprovedProfiles = null,
+    IReadOnlyList<IslandBluetoothBlockedItem>? BlockedDevices = null,
+    bool BluetoothEnabled = true,
+    bool SystemRadioOn = true);
 
 public sealed record IslandPluginItem(
     string Id,
@@ -264,7 +298,8 @@ public sealed record IslandToolboxSnapshot(
     bool StartOnWindowsStartup = false,
     IReadOnlyList<IslandPluginItem>? Plugins = null,
     string PluginsFolder = "",
-    string RepairStatusText = "");
+    string RepairStatusText = "",
+    bool IncomingCallTuneEnabled = true);
 
 public sealed record IslandClipboardItem(
     string Source,
@@ -404,6 +439,16 @@ public sealed class IslandCallbacks
     public Action? AcknowledgeUnreadMessages { get; init; }
     public Action? AcknowledgeMissedCalls { get; init; }
     public Action? RepairBluetooth { get; init; }
+    public Action? RetryBluetoothConnect { get; init; }
+    public Action<bool>? ToggleBluetoothAutoConnect { get; init; }
     public Action? RepairWifi { get; init; }
     public Action? FullRepair { get; init; }
+    public Action<bool>? ToggleIncomingCallTune { get; init; }
+    public Action<bool>? ToggleStrictBluetoothProfile { get; init; }
+    public Action<string, string, bool>? SetBluetoothProfilePermission { get; init; }
+    public Action<string>? RemoveApprovedBluetoothDevice { get; init; }
+    public Action<string>? ConnectApprovedBluetoothDevice { get; init; }
+    public Action<IslandBluetoothBlockedItem>? ApproveBlockedBluetoothDevice { get; init; }
+    public Action<bool>? ToggleBluetoothEnabled { get; init; }
+    public Action? TurnOnSystemBluetooth { get; init; }
 }

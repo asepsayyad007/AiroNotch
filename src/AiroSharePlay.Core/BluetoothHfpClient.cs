@@ -11,6 +11,8 @@ public enum HfpCallUpdateKind
     Active,
     Ended,
     Alerting,
+    InBandRingtoneMuted,
+    InBandRingtoneActive,
 }
 
 /// <summary>
@@ -55,8 +57,11 @@ public static class BluetoothHfpClient
     {
         if (await TrySendOnActiveSessionAsync("AT+CHUP\r", ct).ConfigureAwait(false))
         {
-            await Task.Delay(250, CancellationToken.None).ConfigureAwait(false);
-            CloseActiveSession();
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(90).ConfigureAwait(false);
+                CloseActiveSession();
+            });
             return true;
         }
         if (btAddress == 0) return false;
@@ -101,16 +106,19 @@ public static class BluetoothHfpClient
         }
     }
 
-    static async Task<(StreamSocket? Socket, string Error, string CindMap)> OpenAndInitSlcAsync(ulong btAddress, CancellationToken ct)
+    static async Task<(StreamSocket? Socket, string Error, string CindMap)> OpenAndInitSlcAsync(
+        ulong btAddress,
+        CancellationToken ct,
+        bool fastOneShot = false)
     {
         using var dev = await BluetoothDevice.FromBluetoothAddressAsync(btAddress).AsTask(ct).ConfigureAwait(false);
         if (dev is null)
             return (null, "Bluetooth phone unavailable", "");
 
-        var res = await dev.GetRfcommServicesForIdAsync(RfcommServiceId.FromUuid(HfpAgUuid), BluetoothCacheMode.Uncached)
+        var res = await dev.GetRfcommServicesForIdAsync(RfcommServiceId.FromUuid(HfpAgUuid), BluetoothCacheMode.Cached)
             .AsTask(ct).ConfigureAwait(false);
         if (res.Services.Count == 0)
-            res = await dev.GetRfcommServicesForIdAsync(RfcommServiceId.FromUuid(HfpAgUuid), BluetoothCacheMode.Cached)
+            res = await dev.GetRfcommServicesForIdAsync(RfcommServiceId.FromUuid(HfpAgUuid), BluetoothCacheMode.Uncached)
                 .AsTask(ct).ConfigureAwait(false);
         var svc = res.Services.FirstOrDefault();
         if (svc is null)
@@ -123,14 +131,16 @@ public static class BluetoothHfpClient
         var inStream = sock.InputStream.AsStreamForRead();
         var outStream = sock.OutputStream.AsStreamForWrite();
 
-        // Full HFP 1.7 SLC initialization (BRSF -> CIND=? -> CIND? -> CMER -> CHLD=?)
-        await SendAtAndDrainAsync(outStream, inStream, "AT+BRSF=23\r", 500, ct).ConfigureAwait(false);
-        var cindMap = await SendAtAndDrainAsync(outStream, inStream, "AT+CIND=?\r", 450, ct).ConfigureAwait(false);
-        await SendAtAndDrainAsync(outStream, inStream, "AT+CIND?\r", 450, ct).ConfigureAwait(false);
-        await SendAtAndDrainAsync(outStream, inStream, "AT+CMER=3,0,0,1\r", 450, ct).ConfigureAwait(false);
-        await SendAtAndDrainAsync(outStream, inStream, "AT+CHLD=?\r", 450, ct).ConfigureAwait(false);
-        await SendAtAndDrainAsync(outStream, inStream, "AT+CMEE=1\r", 250, ct).ConfigureAwait(false);
-        await SendAtAndDrainAsync(outStream, inStream, "AT+CLIP=1\r", 250, ct).ConfigureAwait(false);
+        // Low-latency HFP SLC initialization
+        await SendAtAndDrainAsync(outStream, inStream, "AT+BRSF=23\r", 260, ct).ConfigureAwait(false);
+        if (fastOneShot)
+            return (sock, "", "");
+
+        var cindMap = await SendAtAndDrainAsync(outStream, inStream, "AT+CIND=?\r", 260, ct).ConfigureAwait(false);
+        await SendAtAndDrainAsync(outStream, inStream, "AT+CIND?\r", 220, ct).ConfigureAwait(false);
+        await SendAtAndDrainAsync(outStream, inStream, "AT+CMER=3,0,0,1\r", 220, ct).ConfigureAwait(false);
+        await SendAtAndDrainAsync(outStream, inStream, "AT+CHLD=?\r", 200, ct).ConfigureAwait(false);
+        await SendAtAndDrainAsync(outStream, inStream, "AT+CLIP=1\r", 180, ct).ConfigureAwait(false);
         return (sock, "", cindMap);
     }
 
@@ -199,6 +209,13 @@ public static class BluetoothHfpClient
                         int limit = chunk.EndsWith('\n') ? lines.Length : lines.Length - 1;
                         for (int i = 0; i < limit; i++)
                         {
+                            var bsir = ParseBsirInBandRingtone(lines[i]);
+                            if (bsir is bool inBand)
+                            {
+                                onCallUpdate?.Invoke(inBand
+                                    ? HfpCallUpdateKind.InBandRingtoneActive
+                                    : HfpCallUpdateKind.InBandRingtoneMuted);
+                            }
                             var upd = ParseCievCallUpdate(lines[i], callIdx, callSetupIdx, ref sawActiveOrSetup);
                             if (upd is { } kind)
                             {
@@ -231,12 +248,12 @@ public static class BluetoothHfpClient
     {
         try
         {
-            var (sock, err, _) = await OpenAndInitSlcAsync(btAddress, ct).ConfigureAwait(false);
+            var (sock, err, _) = await OpenAndInitSlcAsync(btAddress, ct, fastOneShot: true).ConfigureAwait(false);
             if (sock is null) return (false, err);
             using var owned = sock;
             using var inStream = sock.InputStream.AsStreamForRead();
             using var outStream = sock.OutputStream.AsStreamForWrite();
-            var reply = await SendAtAndDrainAsync(outStream, inStream, $"{primaryCmd}\r", 1500, ct).ConfigureAwait(false);
+            var reply = await SendAtAndDrainAsync(outStream, inStream, $"{primaryCmd}\r", 900, ct).ConfigureAwait(false);
             return reply.Contains("ERROR", StringComparison.OrdinalIgnoreCase)
                 ? (false, reply.Trim())
                 : (true, $"Sent {primaryCmd}");
@@ -279,6 +296,14 @@ public static class BluetoothHfpClient
             if (val == 0 && sawActivity) return null; // wait for call=1 or NO CARRIER
         }
         return null;
+    }
+
+    public static bool? ParseBsirInBandRingtone(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return null;
+        var m = System.Text.RegularExpressions.Regex.Match(line, @"\+BSIR:\s*([01])");
+        if (!m.Success) return null;
+        return m.Groups[1].Value == "1";
     }
 
     static async Task<StreamSocket?> ConnectWithFallbackAsync(RfcommDeviceService svc, CancellationToken ct)
@@ -325,8 +350,10 @@ public static class BluetoothHfpClient
                 if (n <= 0) break;
                 sb.Append(Encoding.ASCII.GetString(buf, 0, n));
                 var text = sb.ToString();
-                if (text.Contains("\r\nOK\r\n", StringComparison.Ordinal) ||
+                if (text.Contains("OK\r", StringComparison.Ordinal) ||
+                    text.Contains("\r\nOK", StringComparison.Ordinal) ||
                     text.Contains("\nOK", StringComparison.Ordinal) ||
+                    text.TrimEnd().EndsWith("OK", StringComparison.Ordinal) ||
                     text.Contains("ERROR", StringComparison.Ordinal))
                     break;
             }

@@ -4,6 +4,19 @@ using System.Text.Json;
 
 namespace AiroSharePlay.Core;
 
+public sealed record ApprovedBluetoothDevice(
+    string Id,
+    string Name,
+    string Kind, // Phone | Audio | Device
+    ulong BluetoothAddress,
+    bool IsBle,
+    bool AutoConnect = true,
+    bool AllowCalls = true,
+    bool AllowMessagesAndContacts = true,
+    bool AllowNotifications = true,
+    bool AllowMediaAndBattery = true,
+    DateTimeOffset AddedAtUtc = default);
+
 public sealed class AppSettings
 {
     public string DeviceName { get; set; } = Environment.MachineName;
@@ -30,6 +43,18 @@ public sealed class AppSettings
     public bool HasRunInitialHardwareCheck { get; set; } = false;
     public bool HasChosenDefaultService { get; set; } = false;
     public bool PhoneLinkPromptHandled { get; set; } = false;
+
+    // Bluetooth auto-reconnect & strict app-only approved device profile
+    public bool BluetoothEnabled { get; set; } = true;
+    public bool BluetoothAutoConnect { get; set; } = true;
+    public bool StrictAppBluetoothProfileOnly { get; set; } = true;
+    public List<ApprovedBluetoothDevice> ApprovedBluetoothDevices { get; set; } = [];
+    public bool IncomingCallTuneEnabled { get; set; } = true;
+    public ulong LastBluetoothAddress { get; set; } = 0;
+    public string LastBluetoothName { get; set; } = "";
+    public string LastBluetoothId { get; set; } = "";
+    public string LastBluetoothKind { get; set; } = "Phone";
+    public bool LastBluetoothIsBle { get; set; } = false;
 
     // AirPlay (off by default; mutually exclusive with Chromecast)
     public bool AirPlayEnabled { get; set; } = false;
@@ -150,6 +175,10 @@ public static class SettingsStore
             s.ClipboardPin = GenerateRandomPin();
         s.SendToPcShortcutUrl = NormalizeOptionalHttpUrl(s.SendToPcShortcutUrl);
         s.CopyFromPcShortcutUrl = NormalizeOptionalHttpUrl(s.CopyFromPcShortcutUrl);
+        s.LastBluetoothName = (s.LastBluetoothName ?? "").Trim();
+        s.LastBluetoothId = (s.LastBluetoothId ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(s.LastBluetoothKind))
+            s.LastBluetoothKind = "Phone";
         s.EnabledPluginIds = (s.EnabledPluginIds ?? [])
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Select(x => x.Trim())

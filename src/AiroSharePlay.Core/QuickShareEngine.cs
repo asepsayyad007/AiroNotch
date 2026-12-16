@@ -16,10 +16,12 @@ public sealed class QuickShareEngine : IDisposable
     QuickShareBluetooth? _bt;
     string _deviceName = Environment.MachineName;
     bool _lookingRequested;
+    int _btRxPort;
     readonly object _stdinLock = new();
     volatile bool _retiring;
 
     public bool Running => _process is { HasExited: false };
+    public bool IsBluetoothConfigured => _bt?.HasConfiguredRxPort ?? false;
     public string ActiveNetworkSignature { get; private set; } = "";
     public int ActivePort { get; private set; } = 49495;
 
@@ -152,6 +154,7 @@ public sealed class QuickShareEngine : IDisposable
         else if (ev == "bt_ready" && _bt is not null)
         {
             int port = o["port"]?.GetValue<int>() ?? 0;
+            if (port > 0) _btRxPort = port;
             var hex = (string?)o["endpoint_id"] ?? "";
             byte[]? ep = null;
             try { if (hex.Length == 8) ep = Convert.FromHexString(hex); } catch { }
@@ -183,14 +186,10 @@ public sealed class QuickShareEngine : IDisposable
     public void SetBluetoothPausedForPairing(bool paused)
     {
         if (_bt is null) return;
-        if (paused)
+        _bt.SetRadioYield(paused);
+        if (!paused && Running)
         {
-            _bt.SetLooking(false);
-            _bt.Configure(false, _deviceName);
-        }
-        else if (Running)
-        {
-            _bt.Configure(true, _deviceName);
+            _bt.Configure(true, _deviceName, pyBtRxPort: _btRxPort > 0 ? _btRxPort : null);
             _bt.SetLooking(_lookingRequested);
         }
     }
@@ -214,8 +213,9 @@ public sealed class QuickShareEngine : IDisposable
 
     public async Task<bool> StopAsync()
     {
+        _btRxPort = 0;
         _bt?.SetLooking(false);
-        _bt?.Configure(false, _deviceName);
+        _bt?.Configure(false, _deviceName, pyBtRxPort: 0);
         if (_process is not { } proc) return false;
         _retiring = true;
         await Task.Run(() =>

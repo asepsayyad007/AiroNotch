@@ -14,14 +14,18 @@ public static class AirDropSoundPlayer
     const uint SND_ASYNC = 0x0001;
     const uint SND_NODEFAULT = 0x0002;
     const uint SND_MEMORY = 0x0004;
+    const uint SND_LOOP = 0x0008;
 
     static readonly byte[] ReceivedWav = BuildAirDropReceivedWav();
     static readonly byte[] IncomingOfferWav = BuildIncomingOfferWav();
+    static readonly byte[] IncomingCallTuneWav = BuildIncomingCallTuneWav();
     static readonly GCHandle ReceivedPin = GCHandle.Alloc(ReceivedWav, GCHandleType.Pinned);
     static readonly GCHandle IncomingOfferPin = GCHandle.Alloc(IncomingOfferWav, GCHandleType.Pinned);
+    static readonly GCHandle IncomingCallTunePin = GCHandle.Alloc(IncomingCallTuneWav, GCHandleType.Pinned);
 
     static readonly object Sync = new();
     static long _lastPlayTickMs;
+    static volatile bool _callTunePlaying;
 
     /// <summary>
     /// Signature iOS AirDrop file-received chime (warm marimba-glass ascending Pulse cadence + studio room bloom).
@@ -34,11 +38,53 @@ public static class AirDropSoundPlayer
     public static void PlayIncomingOfferTone() => PlayPinnedWav(IncomingOfferPin.AddrOfPinnedObject());
 
     /// <summary>
+    /// Simple, warm looping incoming-call ringtone chime while a phone call is ringing.
+    /// Safe to call repeatedly across state ticks; starts playback only once per ringing session.
+    /// </summary>
+    public static void StartIncomingCallTune()
+    {
+        lock (Sync)
+        {
+            if (_callTunePlaying) return;
+            _callTunePlaying = true;
+        }
+        try
+        {
+            PlaySound(IncomingCallTunePin.AddrOfPinnedObject(), IntPtr.Zero, SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_LOOP);
+        }
+        catch
+        {
+            _callTunePlaying = false;
+        }
+    }
+
+    /// <summary>
+    /// Immediately stops the looping incoming-call ringtone when answered, declined, ended, or exiting.
+    /// </summary>
+    public static void StopIncomingCallTune()
+    {
+        lock (Sync)
+        {
+            if (!_callTunePlaying) return;
+            _callTunePlaying = false;
+        }
+        try
+        {
+            PlaySound(IntPtr.Zero, IntPtr.Zero, SND_NODEFAULT);
+        }
+        catch { }
+    }
+
+    public static bool IsCallTunePlaying => _callTunePlaying;
+
+    /// <summary>
     /// Exposes synthesized WAV buffers for automated unit verification without requiring audio hardware.
     /// </summary>
     public static ReadOnlyMemory<byte> GetReceivedWavBytes() => ReceivedWav;
 
     public static ReadOnlyMemory<byte> GetIncomingOfferWavBytes() => IncomingOfferWav;
+
+    public static ReadOnlyMemory<byte> GetIncomingCallTuneWavBytes() => IncomingCallTuneWav;
 
     static void PlayPinnedWav(IntPtr wavPtr)
     {
@@ -48,6 +94,7 @@ public static class AirDropSoundPlayer
             if (now - _lastPlayTickMs < 140)
                 return;
             _lastPlayTickMs = now;
+            _callTunePlaying = false;
         }
 
         try
@@ -89,6 +136,29 @@ public static class AirDropSoundPlayer
             ],
             reverbDelaySec: 0.042,
             reverbMix: 0.16);
+    }
+
+    static byte[] BuildIncomingCallTuneWav()
+    {
+        // Clean, pleasant 2.4s seamless looping phone call tune (warm Fmaj7 glass-chime cadence):
+        // Phrase 1: F5 (698.46 Hz) -> A5 (880.00 Hz) -> C6 (1046.50 Hz) -> E6 (1318.51 Hz)
+        // Phrase 2: C6 (1046.50 Hz) -> A5 (880.00 Hz) -> F5 (698.46 Hz) -> C6 (1046.50 Hz), followed by clean ring pause
+        return RenderMarimbaSequence(
+            durationSec: 2.40,
+            notes:
+            [
+                (StartSec: 0.000, FreqHz: 698.46,  Gain: 0.34, DecayRate: 8.5),
+                (StartSec: 0.145, FreqHz: 880.00,  Gain: 0.36, DecayRate: 8.2),
+                (StartSec: 0.290, FreqHz: 1046.50, Gain: 0.40, DecayRate: 7.4),
+                (StartSec: 0.440, FreqHz: 1318.51, Gain: 0.42, DecayRate: 5.8),
+
+                (StartSec: 0.920, FreqHz: 1046.50, Gain: 0.35, DecayRate: 8.4),
+                (StartSec: 1.065, FreqHz: 880.00,  Gain: 0.36, DecayRate: 8.2),
+                (StartSec: 1.210, FreqHz: 698.46,  Gain: 0.36, DecayRate: 7.8),
+                (StartSec: 1.360, FreqHz: 1046.50, Gain: 0.40, DecayRate: 5.5),
+            ],
+            reverbDelaySec: 0.055,
+            reverbMix: 0.18);
     }
 
     static byte[] RenderMarimbaSequence(

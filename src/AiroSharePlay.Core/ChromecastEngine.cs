@@ -22,16 +22,21 @@ public sealed class ChromecastEngine : IDisposable
     const int MdnsPort = 5353;
     static readonly IPAddress SsdpGroup = IPAddress.Parse("239.255.255.250");
     const int SsdpPort = 1900;
+    // 1x1 dark green PNG fallback for /setup/icon.png
+    static readonly byte[] IconPng = Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
 
     readonly object _gate = new();
     readonly List<TcpClient> _clients = [];
     TcpListener? _tlsListener;
     TcpListener? _httpListener;
+    TcpListener? _httpsListener;
     Socket? _mdnsSock;
     Socket? _ssdpSock;
     CancellationTokenSource? _cts;
     X509Certificate2? _cert;
     RSA? _rsaKey;
+    string _certLanIp = "";
 
     string _configKey = "";
     string _deviceName = Environment.MachineName;
@@ -39,6 +44,7 @@ public sealed class ChromecastEngine : IDisposable
     string _lanIp = "127.0.0.1";
     int _tlsPort = 8009;
     int _httpPort = 8008;
+    int _httpsPort = 8010;
     double _volumeLevel = 0.85;
     bool _volumeMuted;
 
@@ -50,17 +56,23 @@ public sealed class ChromecastEngine : IDisposable
     string _activeMediaType = "";
     string _playerState = "IDLE"; // IDLE | PLAYING | PAUSED
     double _mediaPositionSec;
-    string _lastWebFrameDataUrl = "";
+    DateTime _mediaStartedUtc;
+    byte[]? _lastWebFrameBytes;
+    string _lastWebFrameType = "image/jpeg";
     byte[]? _uploadedMediaBytes;
+    string? _uploadedMediaPath;
+    long _uploadedMediaLength;
     string _uploadedMediaType = "application/octet-stream";
     long _stateSeq;
 
     public bool IsRunning => _tlsListener is not null && _cts is { IsCancellationRequested: false };
     public int TlsPort => _tlsPort;
     public int HttpPort => _httpPort;
+    public int HttpsPort => _httpsPort;
     public string ActiveLanIp => _lanIp;
     public string? ViewerUrl => IsRunning ? $"http://127.0.0.1:{_httpPort}/cast?viewer=1" : null;
     public string? CompanionSenderUrl => IsRunning ? $"http://{_lanIp}:{_httpPort}/cast?sender=1" : null;
+    public string? CompanionHttpsUrl => IsRunning && _httpsPort > 0 ? $"https://{_lanIp}:{_httpsPort}/cast?sender=1" : null;
     public string? ActiveDeviceName => string.IsNullOrWhiteSpace(_activeSender) ? null : _activeSender;
 
     public event Action<string>? Ready;
@@ -97,19 +109,21 @@ public sealed class ChromecastEngine : IDisposable
 
             try
             {
-                EnsureCertificate();
+                EnsureCertificate(ip);
                 _cts = new CancellationTokenSource();
                 var token = _cts.Token;
 
                 (_tlsListener, _tlsPort) = BindTcpWithFallback(wantPort);
                 (_httpListener, _httpPort) = BindTcpWithFallback(wantPort == 8009 ? 8008 : wantPort - 1);
+                (_httpsListener, _httpsPort) = BindTcpWithFallback(wantPort == 8009 ? 8010 : wantPort + 1);
 
                 StartMdnsLocked(token);
                 StartSsdpLocked(token);
                 _ = Task.Run(() => AcceptTlsLoop(_tlsListener, token), token);
-                _ = Task.Run(() => AcceptHttpLoop(_httpListener, token), token);
+                _ = Task.Run(() => AcceptHttpLoop(_httpListener, isTls: false, token), token);
+                _ = Task.Run(() => AcceptHttpLoop(_httpsListener, isTls: true, token), token);
 
-                Log?.Invoke($"Chromecast receiver listening on {_lanIp}:{_tlsPort} (player http://127.0.0.1:{_httpPort}/cast)");
+                Log?.Invoke($"Chromecast receiver listening on {_lanIp}:{_tlsPort} (HTTP :{_httpPort}, HTTPS :{_httpsPort})");
                 Ready?.Invoke(ViewerUrl!);
             }
             catch (Exception ex)
@@ -129,13 +143,7 @@ public sealed class ChromecastEngine : IDisposable
             _activeSender = "";
             _activeAppId = "";
             _activeSessionId = "";
-            _activeMediaUrl = "";
-            _activeMediaTitle = "";
-            _activeMediaType = "";
-            _playerState = "IDLE";
-            _mediaPositionSec = 0;
-            _lastWebFrameDataUrl = "";
-            _uploadedMediaBytes = null;
+            ResetMediaStateLocked();
             _stateSeq++;
             foreach (var c in _clients.ToList())
             {
@@ -144,6 +152,24 @@ public sealed class ChromecastEngine : IDisposable
             _clients.Clear();
         }
         if (hadSession) SessionEnded?.Invoke();
+    }
+
+    void ResetMediaStateLocked()
+    {
+        _activeMediaUrl = "";
+        _activeMediaTitle = "";
+        _activeMediaType = "";
+        _playerState = "IDLE";
+        _mediaPositionSec = 0;
+        _mediaStartedUtc = default;
+        _lastWebFrameBytes = null;
+        _uploadedMediaBytes = null;
+        _uploadedMediaLength = 0;
+        if (!string.IsNullOrEmpty(_uploadedMediaPath))
+        {
+            try { File.Delete(_uploadedMediaPath); } catch { }
+            _uploadedMediaPath = null;
+        }
     }
 
     static (TcpListener Listener, int Port) BindTcpWithFallback(int preferred)
@@ -162,16 +188,25 @@ public sealed class ChromecastEngine : IDisposable
         }
     }
 
-    void EnsureCertificate()
+    void EnsureCertificate(string lanIp)
     {
-        if (_cert is not null && _rsaKey is not null) return;
+        if (_cert is not null && _rsaKey is not null && string.Equals(_certLanIp, lanIp, StringComparison.Ordinal)) return;
+        _cert?.Dispose();
+        _rsaKey?.Dispose();
         _rsaKey = RSA.Create(2048);
-        var req = new CertificateRequest("CN=AiroSharePlay Cast", _rsaKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var req = new CertificateRequest($"CN={_deviceName}", _rsaKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
         req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, false));
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName("localhost");
+        san.AddDnsName($"{SettingsStore.SanitizeMdnsLabel(_deviceName)}-cast.local");
+        san.AddIpAddress(IPAddress.Loopback);
+        if (IPAddress.TryParse(lanIp, out var parsedIp)) san.AddIpAddress(parsedIp);
+        req.CertificateExtensions.Add(san.Build());
         var created = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
-        // On Windows Schannel, export + re-import PFX with Exportable key storage so SslStream can read private key reliably.
+        // On Windows Schannel, export + re-import PFX so SslStream can read private key reliably.
         _cert = new X509Certificate2(created.Export(X509ContentType.Pfx));
+        _certLanIp = lanIp;
     }
 
     // ------------------------------------------------------------------ CastV2 TLS Server
@@ -288,6 +323,7 @@ public sealed class ChromecastEngine : IDisposable
                     var appId = (string?)obj?["appId"] ?? "CC1AD845";
                     lock (_gate)
                     {
+                        ResetMediaStateLocked();
                         _activeAppId = appId;
                         _activeSessionId = Guid.NewGuid().ToString("D");
                         if (string.IsNullOrWhiteSpace(_activeSender)) _activeSender = $"Cast ({remoteIp})";
@@ -327,29 +363,78 @@ public sealed class ChromecastEngine : IDisposable
                 var type = (string?)obj?["type"] ?? "";
                 int reqId = (int?)obj?["requestId"] ?? 0;
 
-                if (type == "LOAD")
+                if (type is "LOAD" or "QUEUE_LOAD")
                 {
-                    var contentId = (string?)obj?["media"]?["contentId"] ?? "";
-                    var contentType = (string?)obj?["media"]?["contentType"] ?? "video/mp4";
-                    var title = (string?)obj?["media"]?["metadata"]?["title"] ?? Path.GetFileName(contentId);
+                    var mediaObj = type == "QUEUE_LOAD"
+                        ? (obj?["items"] as JsonArray)?.FirstOrDefault()?["media"] as JsonObject
+                        : obj?["media"] as JsonObject;
+                    var rawId = ((string?)mediaObj?["contentId"] ?? "").Trim();
+                    var rawUrl = ((string?)mediaObj?["contentUrl"] ?? "").Trim();
+                    var mediaUrl = rawUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                        ? rawUrl
+                        : rawId;
+                    var contentType = (string?)mediaObj?["contentType"];
+                    if (string.IsNullOrWhiteSpace(contentType))
+                        contentType = GuessContentTypeFromUrl(mediaUrl);
+                    var title = (string?)mediaObj?["metadata"]?["title"]
+                        ?? (string?)mediaObj?["metadata"]?["subtitle"]
+                        ?? (Uri.TryCreate(mediaUrl, UriKind.Absolute, out var u) ? Path.GetFileName(u.AbsolutePath) : "");
+                    bool autoplay = obj?["autoplay"]?.GetValue<bool>() ?? true;
                     lock (_gate)
                     {
-                        _activeMediaUrl = contentId;
+                        _activeMediaUrl = mediaUrl;
                         _activeMediaType = contentType;
                         _activeMediaTitle = string.IsNullOrWhiteSpace(title) ? "Cast Stream" : title;
-                        _playerState = "PLAYING";
+                        _playerState = autoplay ? "PLAYING" : "PAUSED";
                         _mediaPositionSec = (double?)obj?["currentTime"] ?? 0;
+                        _mediaStartedUtc = DateTime.UtcNow;
+                        _lastWebFrameBytes = null;
                         if (string.IsNullOrWhiteSpace(_activeSender)) _activeSender = $"Cast ({remoteIp})";
                         _stateSeq++;
                     }
-                    Log?.Invoke($"CastV2 LOAD {contentType} -> {_activeMediaTitle}");
+                    Log?.Invoke($"CastV2 {type} {contentType} -> {_activeMediaTitle} ({mediaUrl})");
                     SessionOpened?.Invoke(ViewerUrl!, _activeSender, false);
                     SessionUpdated?.Invoke(ViewerUrl!, _activeMediaTitle, false);
                 }
-                else if (type == "PLAY") { lock (_gate) { _playerState = "PLAYING"; _stateSeq++; } }
-                else if (type == "PAUSE") { lock (_gate) { _playerState = "PAUSED"; _stateSeq++; } }
-                else if (type == "SEEK") { lock (_gate) { _mediaPositionSec = (double?)obj?["currentTime"] ?? _mediaPositionSec; _stateSeq++; } }
-                else if (type == "STOP") { EndSession(); }
+                else if (type == "PLAY")
+                {
+                    lock (_gate)
+                    {
+                        if (_playerState != "PLAYING")
+                        {
+                            _mediaStartedUtc = DateTime.UtcNow;
+                            _playerState = "PLAYING";
+                            _stateSeq++;
+                        }
+                    }
+                }
+                else if (type == "PAUSE")
+                {
+                    lock (_gate)
+                    {
+                        if (_playerState == "PLAYING" && _mediaStartedUtc != default)
+                            _mediaPositionSec += Math.Max(0, (DateTime.UtcNow - _mediaStartedUtc).TotalSeconds);
+                        _playerState = "PAUSED";
+                        _stateSeq++;
+                    }
+                }
+                else if (type == "SEEK")
+                {
+                    lock (_gate)
+                    {
+                        _mediaPositionSec = Math.Max(0, (double?)obj?["currentTime"] ?? _mediaPositionSec);
+                        _mediaStartedUtc = DateTime.UtcNow;
+                        _stateSeq++;
+                    }
+                }
+                else if (type == "STOP")
+                {
+                    lock (_gate)
+                    {
+                        ResetMediaStateLocked();
+                        _stateSeq++;
+                    }
+                }
 
                 await SendJsonAsync(stream, msg.DestinationId, msg.SourceId, msg.Namespace, BuildMediaStatusJson(reqId), ct);
                 break;
@@ -363,17 +448,23 @@ public sealed class ChromecastEngine : IDisposable
         {
             ["volume"] = new JsonObject { ["level"] = _volumeLevel, ["muted"] = _volumeMuted },
             ["isActiveInput"] = true,
+            ["isStandBy"] = false,
         };
         if (!string.IsNullOrEmpty(_activeSessionId))
         {
+            var appId = string.IsNullOrEmpty(_activeAppId) ? "CC1AD845" : _activeAppId;
             status["applications"] = new JsonArray
             {
                 new JsonObject
                 {
-                    ["appId"] = string.IsNullOrEmpty(_activeAppId) ? "CC1AD845" : _activeAppId,
-                    ["displayName"] = string.IsNullOrWhiteSpace(_activeMediaTitle) ? "AiroSharePlay Cast" : _activeMediaTitle,
+                    ["appId"] = appId,
+                    ["universalAppId"] = appId,
+                    ["displayName"] = string.IsNullOrWhiteSpace(_activeMediaTitle) ? "AiroNotch Cast" : _activeMediaTitle,
+                    ["iconUrl"] = "",
+                    ["isIdleScreen"] = false,
+                    ["launchedFromCloud"] = false,
                     ["sessionId"] = _activeSessionId,
-                    ["statusText"] = _playerState,
+                    ["statusText"] = string.IsNullOrWhiteSpace(_activeMediaTitle) ? "Ready To Cast" : _activeMediaTitle,
                     ["transportId"] = "transport-cast-1",
                     ["namespaces"] = new JsonArray
                     {
@@ -390,30 +481,49 @@ public sealed class ChromecastEngine : IDisposable
         };
     }
 
-    JsonObject BuildMediaStatusJson(int reqId) => new()
+    JsonObject BuildMediaStatusJson(int reqId)
     {
-        ["requestId"] = reqId,
-        ["type"] = "MEDIA_STATUS",
-        ["status"] = new JsonArray
+        lock (_gate)
         {
-            new JsonObject
+            if (_playerState == "IDLE" || string.IsNullOrEmpty(_activeMediaUrl))
             {
-                ["mediaSessionId"] = 1,
-                ["playbackRate"] = 1,
-                ["playerState"] = _playerState,
-                ["currentTime"] = _mediaPositionSec,
-                ["supportedMediaCommands"] = 15,
-                ["volume"] = new JsonObject { ["level"] = _volumeLevel, ["muted"] = _volumeMuted },
-                ["media"] = new JsonObject
+                return new JsonObject
                 {
-                    ["contentId"] = _activeMediaUrl,
-                    ["contentType"] = _activeMediaType,
-                    ["streamType"] = "BUFFERED",
-                    ["metadata"] = new JsonObject { ["title"] = _activeMediaTitle },
+                    ["requestId"] = reqId,
+                    ["type"] = "MEDIA_STATUS",
+                    ["status"] = new JsonArray(),
+                };
+            }
+            double current = _mediaPositionSec;
+            if (_playerState == "PLAYING" && _mediaStartedUtc != default)
+                current += Math.Max(0, (DateTime.UtcNow - _mediaStartedUtc).TotalSeconds);
+
+            return new JsonObject
+            {
+                ["requestId"] = reqId,
+                ["type"] = "MEDIA_STATUS",
+                ["status"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["mediaSessionId"] = 1,
+                        ["playbackRate"] = 1,
+                        ["playerState"] = _playerState,
+                        ["currentTime"] = Math.Round(current, 2),
+                        ["supportedMediaCommands"] = 15,
+                        ["volume"] = new JsonObject { ["level"] = _volumeLevel, ["muted"] = _volumeMuted },
+                        ["media"] = new JsonObject
+                        {
+                            ["contentId"] = _activeMediaUrl,
+                            ["contentType"] = _activeMediaType,
+                            ["streamType"] = "BUFFERED",
+                            ["metadata"] = new JsonObject { ["title"] = _activeMediaTitle },
+                        },
+                    },
                 },
-            },
-        },
-    };
+            };
+        }
+    }
 
     static Task SendJsonAsync(Stream s, string src, string dst, string ns, JsonObject obj, CancellationToken ct) =>
         WriteCastFrameAsync(s, new CastProtoMsg
@@ -520,12 +630,13 @@ public sealed class ChromecastEngine : IDisposable
 
     static byte[] BuildDeviceAuthResponse(X509Certificate2 cert, RSA rsa, byte[] challengePayload)
     {
-        // Inner AuthResponse { signature(1), client_auth_certificate(2) } -> wrapped inside DeviceAuthMessage.response(field 2)
+        // Inner AuthResponse { signature(1), client_auth_certificate(2), hash_algorithm(7)=SHA256(2) } -> wrapped in DeviceAuthMessage.response(2)
         var certDer = cert.Export(X509ContentType.Cert);
         var sig = rsa.SignData(challengePayload.Length > 0 ? challengePayload : [0], HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         using var inner = new MemoryStream();
         WriteBytesField(inner, 1, sig);
         WriteBytesField(inner, 2, certDer);
+        WriteVarintField(inner, 7, 2); // SHA256
         using var outer = new MemoryStream();
         WriteBytesField(outer, 2, inner.ToArray());
         return outer.ToArray();
@@ -571,52 +682,99 @@ public sealed class ChromecastEngine : IDisposable
         return result;
     }
 
-    // ------------------------------------------------------------------ HTTP 8008 Player, DIAL & Android Companion Portal
+    // ------------------------------------------------------------------ HTTP / HTTPS Player, DIAL & Android Companion Portal
 
-    async Task AcceptHttpLoop(TcpListener listener, CancellationToken ct)
+    async Task AcceptHttpLoop(TcpListener listener, bool isTls, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             TcpClient client;
             try { client = await listener.AcceptTcpClientAsync(ct); }
             catch { break; }
-            _ = Task.Run(() => HandleHttpClientAsync(client, ct), ct);
+            _ = Task.Run(() => HandleHttpClientAsync(client, isTls, ct), ct);
         }
     }
 
-    async Task HandleHttpClientAsync(TcpClient client, CancellationToken ct)
+    async Task HandleHttpClientAsync(TcpClient client, bool isTls, CancellationToken ct)
     {
         try
         {
             using var owned = client;
-            using var stream = client.GetStream();
-            var raw = await ReadHttpRequestAsync(stream, ct);
-            if (raw is null) return;
-
-            var (method, target, body) = raw.Value;
-            var path = target.Split('?')[0];
-
-            if (method == "GET" && path == "/setup/eureka_info")
+            using var net = client.GetStream();
+            Stream stream = net;
+            SslStream? ssl = null;
+            if (isTls && _cert is not null)
             {
-                var info = new JsonObject
+                ssl = new SslStream(net, false);
+                await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
-                    ["name"] = _deviceName,
-                    ["cast_build_revision"] = "1.56.281627",
-                    ["version"] = 12,
-                    ["ip_address"] = _lanIp,
-                    ["device_info"] = new JsonObject
-                    {
-                        ["model_name"] = "AiroSharePlay Cast",
-                        ["ssdp_udn"] = _deviceId,
-                    },
-                };
-                await WriteHttpResponseAsync(stream, 200, "application/json", info.ToJsonString(), ct);
-                return;
+                    ServerCertificate = _cert,
+                    ClientCertificateRequired = false,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                }, ct);
+                stream = ssl;
             }
-
-            if (method == "GET" && path == "/ssdp/device-desc.xml")
+            try
             {
-                var xml = $"""
+                await HandleHttpStreamAsync(stream, isTls, ct);
+            }
+            finally
+            {
+                if (ssl is not null) await ssl.DisposeAsync();
+            }
+        }
+        catch { }
+    }
+
+    async Task HandleHttpStreamAsync(Stream stream, bool isTls, CancellationToken ct)
+    {
+        var req = await ReadHttpRequestAsync(stream, ct);
+        if (req is null) return;
+
+        var (method, target, contentTypeHdr, rangeHeader, body, tempUploadPath, tempUploadLen) = req.Value;
+        var path = target.Split('?')[0];
+
+        if (method == "OPTIONS")
+        {
+            await WriteHttpResponseAsync(stream, 200, "text/plain", "", ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/setup/icon.png")
+        {
+            var hdr = Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {IconPng.Length}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(hdr, ct);
+            await stream.WriteAsync(IconPng, ct);
+            await stream.FlushAsync(ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/setup/eureka_info")
+        {
+            var info = new JsonObject
+            {
+                ["name"] = _deviceName,
+                ["cast_build_revision"] = "1.56.281627",
+                ["version"] = 12,
+                ["ip_address"] = _lanIp,
+                ["has_update"] = false,
+                ["uptime"] = Environment.TickCount64 / 1000.0,
+                ["net"] = new JsonObject { ["ip_address"] = _lanIp },
+                ["device_info"] = new JsonObject
+                {
+                    ["manufacturer"] = "AiroNotch",
+                    ["model_name"] = "AiroNotch Cast",
+                    ["ssdp_udn"] = _deviceId,
+                },
+            };
+            await WriteHttpResponseAsync(stream, 200, "application/json", info.ToJsonString(), ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/ssdp/device-desc.xml")
+        {
+            var xml = $"""
 <?xml version="1.0"?>
 <root xmlns="urn:schemas-upnp-org:device-1-0">
   <specVersion><major>1</major><minor>0</minor></specVersion>
@@ -629,19 +787,19 @@ public sealed class ChromecastEngine : IDisposable
   </device>
 </root>
 """;
-                var payload = Encoding.UTF8.GetBytes(xml);
-                var hdr = Encoding.ASCII.GetBytes(
-                    $"HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nApplication-URL: http://{_lanIp}:{_httpPort}/apps/\r\nContent-Length: {payload.Length}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
-                await stream.WriteAsync(hdr, ct);
-                await stream.WriteAsync(payload, ct);
-                await stream.FlushAsync(ct);
-                return;
-            }
+            var payload = Encoding.UTF8.GetBytes(xml);
+            var hdr = Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nApplication-URL: http://{_lanIp}:{_httpPort}/apps/\r\nContent-Length: {payload.Length}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(hdr, ct);
+            await stream.WriteAsync(payload, ct);
+            await stream.FlushAsync(ct);
+            return;
+        }
 
-            if (path.StartsWith("/apps/", StringComparison.OrdinalIgnoreCase))
-            {
-                var appName = path["/apps/".Length..];
-                var dialXml = $"""
+        if (path.StartsWith("/apps/", StringComparison.OrdinalIgnoreCase))
+        {
+            var appName = path["/apps/".Length..];
+            var dialXml = $"""
 <?xml version="1.0" encoding="UTF-8"?>
 <service xmlns="urn:dial-multiscreen-org:schemas:dial" dialVer="2.1">
   <name>{WebUtility.HtmlEncode(appName)}</name>
@@ -649,153 +807,259 @@ public sealed class ChromecastEngine : IDisposable
   <state>stopped</state>
 </service>
 """;
-                await WriteHttpResponseAsync(stream, 200, "application/xml", dialXml, ct);
-                return;
-            }
+            await WriteHttpResponseAsync(stream, 200, "application/xml", dialXml, ct);
+            return;
+        }
 
-            if (method == "GET" && path == "/cast/state")
+        if (method == "GET" && path == "/cast/state")
+        {
+            string json;
+            lock (_gate)
             {
-                string json;
-                lock (_gate)
+                double current = _mediaPositionSec;
+                if (_playerState == "PLAYING" && _mediaStartedUtc != default)
+                    current += Math.Max(0, (DateTime.UtcNow - _mediaStartedUtc).TotalSeconds);
+                json = JsonSerializer.Serialize(new
                 {
-                    json = JsonSerializer.Serialize(new
-                    {
-                        seq = _stateSeq,
-                        sender = _activeSender,
-                        title = _activeMediaTitle,
-                        url = _activeMediaUrl,
-                        contentType = _activeMediaType,
-                        playerState = _playerState,
-                        position = _mediaPositionSec,
-                        muted = _volumeMuted,
-                        volume = _volumeLevel,
-                        frame = _lastWebFrameDataUrl,
-                    });
-                }
-                await WriteHttpResponseAsync(stream, 200, "application/json", json, ct);
+                    seq = _stateSeq,
+                    sender = _activeSender,
+                    title = _activeMediaTitle,
+                    url = _activeMediaUrl,
+                    contentType = _activeMediaType,
+                    playerState = _playerState,
+                    position = Math.Round(current, 2),
+                    muted = _volumeMuted,
+                    volume = _volumeLevel,
+                    hasFrame = _lastWebFrameBytes is { Length: > 0 },
+                });
+            }
+            await WriteHttpResponseAsync(stream, 200, "application/json", json, ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/cast/frame/latest")
+        {
+            byte[]? frameBytes;
+            string frameType;
+            lock (_gate)
+            {
+                frameBytes = _lastWebFrameBytes;
+                frameType = _lastWebFrameType;
+            }
+            if (frameBytes is null || frameBytes.Length == 0)
+            {
+                await WriteHttpResponseAsync(stream, 404, "text/plain", "No frame", ct);
                 return;
             }
+            var hdr = Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 200 OK\r\nContent-Type: {frameType}\r\nContent-Length: {frameBytes.Length}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(hdr, ct);
+            await stream.WriteAsync(frameBytes, ct);
+            await stream.FlushAsync(ct);
+            return;
+        }
 
-            if (method == "POST" && path == "/cast/frame")
+        if (method == "POST" && path == "/cast/frame")
+        {
+            byte[]? rawFrame = null;
+            string frameType = "image/jpeg";
+            if (contentTypeHdr.Contains("image/", StringComparison.OrdinalIgnoreCase) && body.Length > 0)
+            {
+                rawFrame = body;
+                frameType = contentTypeHdr.Split(';')[0].Trim();
+            }
+            else
             {
                 var frameStr = Encoding.UTF8.GetString(body).Trim();
-                bool firstOpen;
-                lock (_gate)
+                int comma = frameStr.IndexOf(',');
+                if (frameStr.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && comma > 5)
                 {
-                    firstOpen = string.IsNullOrEmpty(_activeSender);
-                    if (firstOpen) _activeSender = "Android Browser Cast";
-                    _lastWebFrameDataUrl = frameStr;
-                    _playerState = "PLAYING";
-                    _stateSeq++;
+                    var meta = frameStr[5..comma];
+                    var mimeEnd = meta.IndexOf(';');
+                    if (mimeEnd > 0) frameType = meta[..mimeEnd];
+                    try { rawFrame = Convert.FromBase64String(frameStr[(comma + 1)..]); } catch { }
                 }
-                if (firstOpen)
-                    SessionOpened?.Invoke(ViewerUrl!, _activeSender, true);
-                await WriteHttpResponseAsync(stream, 200, "application/json", """{"ok":true}""", ct);
-                return;
             }
-
-            if (method == "POST" && path == "/cast/upload")
+            if (rawFrame is null || rawFrame.Length == 0)
             {
-                var qs = ParseQuery(target);
-                var fileName = qs.GetValueOrDefault("name", "Cast Media");
-                var contentType = qs.GetValueOrDefault("type", "video/mp4");
-                lock (_gate)
-                {
-                    _uploadedMediaBytes = body;
-                    _uploadedMediaType = string.IsNullOrWhiteSpace(contentType) ? "video/mp4" : contentType;
-                    _lastWebFrameDataUrl = "";
-                    _activeMediaUrl = $"/cast/media/current?seq={_stateSeq + 1}";
-                    _activeMediaTitle = string.IsNullOrWhiteSpace(fileName) ? "Cast Media" : fileName;
-                    _activeMediaType = _uploadedMediaType;
-                    _playerState = "PLAYING";
-                    if (string.IsNullOrWhiteSpace(_activeSender)) _activeSender = "Android Cast";
-                    _stateSeq++;
-                }
-                SessionOpened?.Invoke(ViewerUrl!, _activeSender, false);
-                SessionUpdated?.Invoke(ViewerUrl!, _activeMediaTitle, false);
-                await WriteHttpResponseAsync(stream, 200, "application/json", """{"ok":true}""", ct);
+                await WriteHttpResponseAsync(stream, 400, "application/json", """{"ok":false}""", ct);
                 return;
             }
-
-            if (method == "POST" && path == "/cast/url")
+            bool firstOpen;
+            lock (_gate)
             {
-                string mediaUrl = "";
-                try
-                {
-                    var obj = JsonNode.Parse(Encoding.UTF8.GetString(body)) as JsonObject;
-                    mediaUrl = ((string?)obj?["url"] ?? "").Trim();
-                }
-                catch { }
-                if (string.IsNullOrWhiteSpace(mediaUrl))
-                {
-                    await WriteHttpResponseAsync(stream, 400, "application/json", """{"ok":false}""", ct);
-                    return;
-                }
-                lock (_gate)
-                {
-                    _uploadedMediaBytes = null;
-                    _lastWebFrameDataUrl = "";
-                    _activeMediaUrl = mediaUrl;
-                    _activeMediaTitle = "Cast Stream";
-                    _activeMediaType = GuessContentTypeFromUrl(mediaUrl);
-                    _playerState = "PLAYING";
-                    if (string.IsNullOrWhiteSpace(_activeSender)) _activeSender = "Android Cast";
-                    _stateSeq++;
-                }
-                SessionOpened?.Invoke(ViewerUrl!, _activeSender, false);
-                SessionUpdated?.Invoke(ViewerUrl!, _activeMediaTitle, false);
-                await WriteHttpResponseAsync(stream, 200, "application/json", """{"ok":true}""", ct);
-                return;
+                firstOpen = string.IsNullOrEmpty(_activeSender);
+                if (firstOpen) _activeSender = "Android Mirror";
+                _lastWebFrameBytes = rawFrame;
+                _lastWebFrameType = frameType;
+                _playerState = "PLAYING";
+                _stateSeq++;
             }
-
-            if (method == "GET" && path == "/cast/media/current")
-            {
-                byte[]? bytes;
-                string ctype;
-                lock (_gate)
-                {
-                    bytes = _uploadedMediaBytes;
-                    ctype = _uploadedMediaType;
-                }
-                if (bytes is null || bytes.Length == 0)
-                {
-                    await WriteHttpResponseAsync(stream, 404, "text/plain", "No media", ct);
-                    return;
-                }
-                var hdr = Encoding.ASCII.GetBytes(
-                    $"HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {bytes.Length}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
-                await stream.WriteAsync(hdr, ct);
-                await stream.WriteAsync(bytes, ct);
-                await stream.FlushAsync(ct);
-                return;
-            }
-
-            if (method == "POST" && path == "/cast/stop")
-            {
-                EndSession();
-                await WriteHttpResponseAsync(stream, 200, "application/json", """{"ok":true}""", ct);
-                return;
-            }
-
-            if (method == "GET" && path == "/cast")
-            {
-                bool senderMode = target.Contains("sender=1", StringComparison.OrdinalIgnoreCase);
-                await WriteHttpResponseAsync(stream, 200, "text/html; charset=utf-8",
-                    senderMode ? BuildAndroidSenderHtml() : BuildViewerHtml(), ct);
-                return;
-            }
-
-            await WriteHttpResponseAsync(stream, 404, "text/plain", "Not found", ct);
+            if (firstOpen)
+                SessionOpened?.Invoke(ViewerUrl!, _activeSender, true);
+            await WriteHttpResponseAsync(stream, 200, "application/json", """{"ok":true}""", ct);
+            return;
         }
-        catch { }
+
+        if (method == "POST" && path == "/cast/upload")
+        {
+            var qs = ParseQuery(target);
+            var fileName = qs.GetValueOrDefault("name", "Cast Media");
+            var contentType = qs.GetValueOrDefault("type", "video/mp4");
+            lock (_gate)
+            {
+                ResetMediaStateLocked();
+                _uploadedMediaPath = tempUploadPath;
+                _uploadedMediaBytes = tempUploadPath is null ? body : null;
+                _uploadedMediaLength = tempUploadPath is not null ? tempUploadLen : body.Length;
+                _uploadedMediaType = string.IsNullOrWhiteSpace(contentType) ? "video/mp4" : contentType;
+                _activeMediaUrl = $"/cast/media/current?seq={_stateSeq + 1}";
+                _activeMediaTitle = string.IsNullOrWhiteSpace(fileName) ? "Cast Media" : fileName;
+                _activeMediaType = _uploadedMediaType;
+                _playerState = "PLAYING";
+                _mediaStartedUtc = DateTime.UtcNow;
+                if (string.IsNullOrWhiteSpace(_activeSender)) _activeSender = "Android Cast";
+                _stateSeq++;
+            }
+            SessionOpened?.Invoke(ViewerUrl!, _activeSender, false);
+            SessionUpdated?.Invoke(ViewerUrl!, _activeMediaTitle, false);
+            await WriteHttpResponseAsync(stream, 200, "application/json", """{"ok":true}""", ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/cast/url")
+        {
+            string mediaUrl = "";
+            try
+            {
+                var obj = JsonNode.Parse(Encoding.UTF8.GetString(body)) as JsonObject;
+                mediaUrl = ((string?)obj?["url"] ?? "").Trim();
+            }
+            catch { }
+            if (string.IsNullOrWhiteSpace(mediaUrl))
+            {
+                await WriteHttpResponseAsync(stream, 400, "application/json", """{"ok":false}""", ct);
+                return;
+            }
+            lock (_gate)
+            {
+                ResetMediaStateLocked();
+                _activeMediaUrl = mediaUrl;
+                _activeMediaTitle = "Cast Stream";
+                _activeMediaType = GuessContentTypeFromUrl(mediaUrl);
+                _playerState = "PLAYING";
+                _mediaStartedUtc = DateTime.UtcNow;
+                if (string.IsNullOrWhiteSpace(_activeSender)) _activeSender = "Android Cast";
+                _stateSeq++;
+            }
+            SessionOpened?.Invoke(ViewerUrl!, _activeSender, false);
+            SessionUpdated?.Invoke(ViewerUrl!, _activeMediaTitle, false);
+            await WriteHttpResponseAsync(stream, 200, "application/json", """{"ok":true}""", ct);
+            return;
+        }
+
+        if (method is "GET" or "HEAD" && path == "/cast/media/current")
+        {
+            byte[]? memBytes;
+            string? filePath;
+            long totalLen;
+            string ctype;
+            lock (_gate)
+            {
+                memBytes = _uploadedMediaBytes;
+                filePath = _uploadedMediaPath;
+                totalLen = _uploadedMediaLength;
+                ctype = _uploadedMediaType;
+            }
+            if ((memBytes is null || memBytes.Length == 0) && (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)))
+            {
+                await WriteHttpResponseAsync(stream, 404, "text/plain", "No media", ct);
+                return;
+            }
+            if (totalLen <= 0 && memBytes is not null) totalLen = memBytes.Length;
+
+            long start = 0;
+            long end = totalLen - 1;
+            bool isPartial = TryParseByteRange(rangeHeader, totalLen, out start, out end);
+            long sendLen = Math.Max(0, end - start + 1);
+            var statusLine = isPartial ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK";
+            var extraRange = isPartial ? $"Content-Range: bytes {start}-{end}/{totalLen}\r\n" : "";
+            var hdr = Encoding.ASCII.GetBytes(
+                $"{statusLine}\r\nContent-Type: {ctype}\r\nContent-Length: {sendLen}\r\n{extraRange}Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(hdr, ct);
+            if (method != "HEAD" && sendLen > 0)
+            {
+                if (memBytes is not null)
+                {
+                    await stream.WriteAsync(memBytes.AsMemory((int)start, (int)sendLen), ct);
+                }
+                else if (filePath is not null)
+                {
+                    await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, useAsync: true);
+                    fs.Seek(start, SeekOrigin.Begin);
+                    var copyBuf = new byte[65536];
+                    long remaining = sendLen;
+                    while (remaining > 0)
+                    {
+                        int n = await fs.ReadAsync(copyBuf.AsMemory(0, (int)Math.Min(copyBuf.Length, remaining)), ct);
+                        if (n <= 0) break;
+                        await stream.WriteAsync(copyBuf.AsMemory(0, n), ct);
+                        remaining -= n;
+                    }
+                }
+            }
+            await stream.FlushAsync(ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/cast/stop")
+        {
+            EndSession();
+            await WriteHttpResponseAsync(stream, 200, "application/json", """{"ok":true}""", ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/cast")
+        {
+            bool senderMode = target.Contains("sender=1", StringComparison.OrdinalIgnoreCase);
+            await WriteHttpResponseAsync(stream, 200, "text/html; charset=utf-8",
+                senderMode ? BuildAndroidSenderHtml(isTls) : BuildViewerHtml(), ct);
+            return;
+        }
+
+        await WriteHttpResponseAsync(stream, 404, "text/plain", "Not found", ct);
+    }
+
+    static bool TryParseByteRange(string rangeHeader, long totalLen, out long start, out long end)
+    {
+        start = 0;
+        end = totalLen - 1;
+        if (string.IsNullOrWhiteSpace(rangeHeader) || totalLen <= 0) return false;
+        if (!rangeHeader.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase)) return false;
+        var spec = rangeHeader["bytes=".Length..].Split(',')[0].Trim();
+        int dash = spec.IndexOf('-');
+        if (dash < 0) return false;
+        var sPart = spec[..dash].Trim();
+        var ePart = spec[(dash + 1)..].Trim();
+        if (sPart.Length == 0 && long.TryParse(ePart, out long suffixLen) && suffixLen > 0)
+        {
+            start = Math.Max(0, totalLen - suffixLen);
+            end = totalLen - 1;
+            return true;
+        }
+        if (!long.TryParse(sPart, out start) || start < 0 || start >= totalLen) return false;
+        if (ePart.Length == 0 || !long.TryParse(ePart, out end) || end >= totalLen)
+            end = totalLen - 1;
+        return end >= start;
     }
 
     static int FindHeaderEnd(MemoryStream ms) =>
         ms.GetBuffer().AsSpan(0, (int)ms.Length).IndexOf("\r\n\r\n"u8);
 
-    static async Task<(string Method, string Target, byte[] Body)?> ReadHttpRequestAsync(NetworkStream stream, CancellationToken ct)
+    static async Task<(string Method, string Target, string ContentType, string RangeHeader, byte[] Body, string? TempFile, long TempLen)?>
+        ReadHttpRequestAsync(Stream stream, CancellationToken ct)
     {
-        var buf = new byte[4096];
+        var buf = new byte[16384];
         using var ms = new MemoryStream();
         int hdrEnd = -1;
         while (ms.Length < 64 * 1024)
@@ -813,32 +1077,73 @@ public sealed class ChromecastEngine : IDisposable
         var lines = head.Split("\r\n");
         var first = lines[0].Split(' ');
         if (first.Length < 2) return null;
-        int contentLen = 0;
+        long contentLen = 0;
+        string contentType = "";
+        string rangeHdr = "";
         foreach (var line in lines.Skip(1))
         {
             int c = line.IndexOf(':');
-            if (c > 0 && line[..c].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-                int.TryParse(line[(c + 1)..].Trim(), out contentLen);
+            if (c <= 0) continue;
+            var k = line[..c].Trim();
+            var v = line[(c + 1)..].Trim();
+            if (k.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                long.TryParse(v, out contentLen);
+            else if (k.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                contentType = v;
+            else if (k.Equals("Range", StringComparison.OrdinalIgnoreCase))
+                rangeHdr = v;
         }
 
+        var method = first[0];
+        var target = first[1];
         int bodyStart = hdrEnd + 4;
+        int initialLen = Math.Max(0, all.Length - bodyStart);
+
+        // Stream large media uploads to disk rather than exhausting RAM or truncating at 150 MB.
+        bool streamToDisk = method == "POST" && target.StartsWith("/cast/upload", StringComparison.OrdinalIgnoreCase) && contentLen > 4 * 1024 * 1024;
+        if (streamToDisk)
+        {
+            long targetLen = Math.Min(contentLen, 2L * 1024 * 1024 * 1024);
+            var dir = Path.Combine(AppLogger.DataDir, "cast-media");
+            Directory.CreateDirectory(dir);
+            var tmpPath = Path.Combine(dir, $"upload-{Guid.NewGuid():N}.bin");
+            long written = 0;
+            await using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.Read, 65536, useAsync: true))
+            {
+                if (initialLen > 0)
+                {
+                    int take = (int)Math.Min(initialLen, targetLen);
+                    await fs.WriteAsync(all.AsMemory(bodyStart, take), ct);
+                    written += take;
+                }
+                while (written < targetLen)
+                {
+                    int n = await stream.ReadAsync(buf.AsMemory(0, (int)Math.Min(buf.Length, targetLen - written)), ct);
+                    if (n <= 0) break;
+                    await fs.WriteAsync(buf.AsMemory(0, n), ct);
+                    written += n;
+                }
+            }
+            return (method, target, contentType, rangeHdr, [], tmpPath, written);
+        }
+
         var bodyMs = new MemoryStream();
-        if (all.Length > bodyStart) bodyMs.Write(all, bodyStart, all.Length - bodyStart);
-        int targetLen = Math.Min(contentLen, 150 * 1024 * 1024);
-        while (bodyMs.Length < targetLen)
+        if (initialLen > 0) bodyMs.Write(all, bodyStart, initialLen);
+        long memLimit = Math.Min(contentLen, 64 * 1024 * 1024);
+        while (bodyMs.Length < memLimit)
         {
             int n = await stream.ReadAsync(buf, ct);
             if (n <= 0) break;
             bodyMs.Write(buf, 0, n);
         }
-        return (first[0], first[1], bodyMs.ToArray());
+        return (method, target, contentType, rangeHdr, bodyMs.ToArray(), null, 0);
     }
 
-    static async Task WriteHttpResponseAsync(NetworkStream s, int code, string contentType, string body, CancellationToken ct)
+    static async Task WriteHttpResponseAsync(Stream s, int code, string contentType, string body, CancellationToken ct)
     {
         var payload = Encoding.UTF8.GetBytes(body);
         var hdr = Encoding.ASCII.GetBytes(
-            $"HTTP/1.1 {code} OK\r\nContent-Type: {contentType}\r\nContent-Length: {payload.Length}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            $"HTTP/1.1 {code} OK\r\nContent-Type: {contentType}\r\nContent-Length: {payload.Length}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n");
         await s.WriteAsync(hdr, ct);
         await s.WriteAsync(payload, ct);
         await s.FlushAsync(ct);
@@ -852,32 +1157,50 @@ public sealed class ChromecastEngine : IDisposable
 <style>
   html,body{margin:0;height:100%;background:#000;color:#fff;font-family:Segoe UI,sans-serif;overflow:hidden;display:flex;align-items:center;justify-content:center}
   video,img#frame{width:100%;height:100%;object-fit:contain;display:none}
-  #idle{text-align:center;max-width:440px;padding:24px}
+  #idle{text-align:center;max-width:460px;padding:24px}
   .pill{display:inline-block;padding:6px 14px;border-radius:99px;background:rgba(48,209,88,0.16);color:#30D158;font-size:12px;font-weight:600;margin-bottom:12px}
   h2{margin:0 0 8px;font-size:20px} p{color:#9ca3af;font-size:13px;line-height:1.5}
   code{background:rgba(255,255,255,0.1);padding:4px 8px;border-radius:6px;font-size:12px;color:#e5e7eb}
+  #err{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:rgba(239,68,68,0.92);color:#fff;padding:8px 14px;border-radius:10px;font-size:12px;display:none}
 </style>
 </head>
 <body>
   <div id="idle">
     <div class="pill">Chromecast Receiver Active</div>
     <h2>{{WebUtility.HtmlEncode(_deviceName)}}</h2>
-    <p>Cast media from Android Chrome, VLC, or Cast-supported apps on the same Wi-Fi.<br><br>For live Android browser/screen mirror, open on your phone:<br><code>http://{{_lanIp}}:{{_httpPort}}/cast?sender=1</code></p>
+    <p>Cast media from Android Chrome, VLC, or Cast-supported apps on the same Wi-Fi.<br><br>Companion Portal (files, URLs &amp; mirror):<br><code>http://{{_lanIp}}:{{_httpPort}}/cast?sender=1</code></p>
   </div>
   <video id="vid" controls autoplay playsinline></video>
   <img id="frame" />
+  <div id="err"></div>
 <script>
-  let lastSeq = -1, lastUrl = "";
+  let lastSeq = -1, lastUrl = "", loadingFrame = false, activeFrameMode = false;
+  const vid = document.getElementById('vid'), fr = document.getElementById('frame'), idle = document.getElementById('idle'), err = document.getElementById('err');
+  vid.onerror = () => {
+    if (!lastUrl) return;
+    err.innerText = 'Unable to play stream format natively in viewer: ' + lastUrl;
+    err.style.display = 'block';
+  };
+  function loadLatestFrame(seq){
+    if(loadingFrame) return;
+    loadingFrame = true;
+    const pre = new Image();
+    pre.onload = () => { fr.src = pre.src; loadingFrame = false; };
+    pre.onerror = () => { loadingFrame = false; };
+    pre.src = '/cast/frame/latest?seq=' + seq;
+  }
   async function tick(){
     try{
       const r = await fetch('/cast/state');
       const s = await r.json();
+      activeFrameMode = !!s.hasFrame;
       if(s.seq !== lastSeq){
         lastSeq = s.seq;
-        const vid = document.getElementById('vid'), fr = document.getElementById('frame'), idle = document.getElementById('idle');
-        if(s.frame){
-          idle.style.display='none'; vid.style.display='none';
-          fr.style.display='block'; fr.src = s.frame;
+        err.style.display = 'none';
+        if(s.hasFrame){
+          idle.style.display='none'; vid.pause(); vid.style.display='none';
+          fr.style.display='block';
+          loadLatestFrame(s.seq);
         } else if(s.url && (s.contentType || '').startsWith('image/')){
           idle.style.display='none'; vid.pause(); vid.style.display='none';
           fr.style.display='block'; fr.src = s.url;
@@ -885,13 +1208,15 @@ public sealed class ChromecastEngine : IDisposable
           idle.style.display='none'; fr.style.display='none';
           vid.style.display='block';
           if(lastUrl !== s.url){ lastUrl = s.url; vid.src = s.url; }
+          vid.muted = !!s.muted;
+          if(typeof s.volume === 'number') vid.volume = Math.max(0, Math.min(1, s.volume));
           if(s.playerState === 'PAUSED') vid.pause(); else vid.play().catch(()=>{});
         } else {
           vid.pause(); vid.style.display='none'; fr.style.display='none'; idle.style.display='block'; lastUrl='';
         }
       }
     }catch{}
-    setTimeout(tick, 180);
+    setTimeout(tick, activeFrameMode ? 55 : 200);
   }
   tick();
 </script>
@@ -899,17 +1224,19 @@ public sealed class ChromecastEngine : IDisposable
 </html>
 """;
 
-    string BuildAndroidSenderHtml() => $$"""
+    string BuildAndroidSenderHtml(bool isTls) => $$"""
 <!doctype html>
 <html>
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cast to {{WebUtility.HtmlEncode(_deviceName)}}</title>
 <style>
-  body{margin:0;padding:24px;background:#090d16;color:#f8fafc;font-family:system-ui,sans-serif;text-align:center}
-  .card{max-width:420px;margin:auto;background:#111827;border:1px solid #1f2937;border-radius:18px;padding:22px}
-  button{background:#30D158;color:#052e16;border:0;border-radius:12px;padding:12px 18px;font-weight:700;font-size:15px;width:100%;margin-top:12px}
+  body{margin:0;padding:20px;background:#090d16;color:#f8fafc;font-family:system-ui,sans-serif;text-align:center}
+  .card{max-width:440px;margin:auto;background:#111827;border:1px solid #1f2937;border-radius:18px;padding:22px}
+  button,.btn{background:#30D158;color:#052e16;border:0;border-radius:12px;padding:12px 18px;font-weight:700;font-size:15px;width:100%;margin-top:12px;cursor:pointer;display:block;text-decoration:none;box-sizing:border-box}
+  button.sec{background:#2563eb;color:#fff}
   button.stop{background:#ef4444;color:#fff}
+  .httpsBanner{background:rgba(37,99,235,0.16);border:1px solid rgba(59,130,246,0.45);border-radius:12px;padding:10px 12px;margin-top:12px;font-size:13px;color:#dbeafe}
 </style>
 </head>
 <body>
@@ -922,17 +1249,30 @@ public sealed class ChromecastEngine : IDisposable
       <input id="urlIn" placeholder="Paste video/image URL..." style="flex:1;padding:10px 12px;border-radius:10px;border:1px solid #374151;background:#0b1220;color:#fff;font-size:13px" />
       <button onclick="castUrl()" style="width:auto;margin:0;padding:10px 14px">Cast</button>
     </div>
-    <button onclick="startCast()" style="background:#2563eb;color:#fff">Mirror Camera / Screen</button>
+    <div id="httpsHint" class="httpsBanner" style="display:none">
+      Android requires HTTPS for live camera mirror (tap Advanced &rarr; Proceed once).
+      <a class="btn" style="background:#1d4ed8;color:#fff;margin-top:8px" href="https://{{_lanIp}}:{{_httpsPort}}/cast?sender=1">Open Secure HTTPS Mirror Portal</a>
+    </div>
+    <button id="mirrorBtn" class="sec" onclick="startCast()">Mirror Camera / Screen</button>
     <button class="stop" onclick="stopCast()">Stop Cast</button>
     <video id="pv" autoplay muted playsinline style="width:100%;margin-top:14px;border-radius:10px;display:none"></video>
   </div>
 <script>
   let timer=null, stream=null;
-  async function castFile(file){
+  if(!window.isSecureContext && {{(isTls ? "false" : "true")}}){
+    document.getElementById('httpsHint').style.display='block';
+  }
+  function castFile(file){
     if(!file) return;
-    document.getElementById('status').innerText='Uploading ' + file.name + '...';
-    const r = await fetch('/cast/upload?name='+encodeURIComponent(file.name)+'&type='+encodeURIComponent(file.type||'video/mp4'),{method:'POST',body:file});
-    document.getElementById('status').innerText = r.ok ? 'Casting ' + file.name : 'Upload failed';
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/cast/upload?name='+encodeURIComponent(file.name)+'&type='+encodeURIComponent(file.type||'video/mp4'));
+    xhr.upload.onprogress = e => {
+      if(e.lengthComputable) document.getElementById('status').innerText = 'Uploading ' + file.name + ' (' + Math.round(e.loaded*100/e.total) + '%)...';
+    };
+    xhr.onload = () => { document.getElementById('status').innerText = xhr.status < 300 ? 'Casting ' + file.name : 'Upload failed'; };
+    xhr.onerror = () => { document.getElementById('status').innerText = 'Upload failed'; };
+    document.getElementById('status').innerText = 'Uploading ' + file.name + '...';
+    xhr.send(file);
   }
   async function castUrl(){
     const u = document.getElementById('urlIn').value.trim();
@@ -943,20 +1283,26 @@ public sealed class ChromecastEngine : IDisposable
   async function startCast(){
     try{
       if(!navigator.mediaDevices){
-        throw new Error('Browser blocked camera/screen capture on HTTP. Use "Cast Video / Photo / Audio" above.');
+        document.getElementById('httpsHint').style.display='block';
+        throw new Error('Open the Secure HTTPS Mirror Portal above for live camera capture.');
       }
       stream = navigator.mediaDevices.getDisplayMedia
-        ? await navigator.mediaDevices.getDisplayMedia({video:{frameRate:15},audio:false})
-        : await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+        ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: false })
+        : await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } }, audio: false });
       const v=document.getElementById('pv'); v.srcObject=stream; v.style.display='block';
       document.getElementById('status').innerText='Streaming to PC...';
       const c=document.createElement('canvas'), ctx=c.getContext('2d');
-      timer=setInterval(async()=>{
-        if(!v.videoWidth) return;
-        c.width=Math.min(720, v.videoWidth); c.height=Math.round(c.width * v.videoHeight / v.videoWidth);
+      let busy=false;
+      timer=setInterval(()=>{
+        if(busy || !v.videoWidth) return;
+        busy=true;
+        c.width=Math.min(960, v.videoWidth); c.height=Math.round(c.width * v.videoHeight / v.videoWidth);
         ctx.drawImage(v,0,0,c.width,c.height);
-        await fetch('/cast/frame',{method:'POST',body:c.toDataURL('image/jpeg',0.68)});
-      }, 90);
+        c.toBlob(async blob=>{
+          try{ if(blob) await fetch('/cast/frame',{method:'POST',headers:{'Content-Type':'image/jpeg'},body:blob}); }
+          finally{ busy=false; }
+        }, 'image/jpeg', 0.72);
+      }, 65);
     }catch(e){ document.getElementById('status').innerText=e.message; }
   }
   async function stopCast(){
@@ -1022,6 +1368,7 @@ public sealed class ChromecastEngine : IDisposable
     async Task SsdpLoop(Socket sock, CancellationToken ct)
     {
         var buf = new byte[2048];
+        var lastNotify = DateTime.MinValue;
         while (!ct.IsCancellationRequested)
         {
             try
@@ -1036,9 +1383,11 @@ public sealed class ChromecastEngine : IDisposable
                          req.Contains("ssdp:all", StringComparison.OrdinalIgnoreCase) ||
                          req.Contains("upnp:rootdevice", StringComparison.OrdinalIgnoreCase)))
                     {
-                        var st = req.Contains("dial:1", StringComparison.OrdinalIgnoreCase)
+                        var st = req.Contains("service:dial:1", StringComparison.OrdinalIgnoreCase)
                             ? "urn:dial-multiscreen-org:service:dial:1"
-                            : "upnp:rootdevice";
+                            : req.Contains("device:dial:1", StringComparison.OrdinalIgnoreCase)
+                                ? "urn:dial-multiscreen-org:device:dial:1"
+                                : "upnp:rootdevice";
                         var resp =
                             "HTTP/1.1 200 OK\r\n" +
                             "CACHE-CONTROL: max-age=1800\r\n" +
@@ -1048,13 +1397,36 @@ public sealed class ChromecastEngine : IDisposable
                             $"ST: {st}\r\n" +
                             $"USN: uuid:{_deviceId}::{st}\r\n" +
                             "\r\n";
-                        var bytes = Encoding.ASCII.GetBytes(resp);
-                        sock.SendTo(bytes, ep);
+                        sock.SendTo(Encoding.ASCII.GetBytes(resp), ep);
                     }
+                }
+                if ((DateTime.UtcNow - lastNotify).TotalSeconds >= 20)
+                {
+                    lastNotify = DateTime.UtcNow;
+                    SendSsdpNotify(sock);
                 }
                 await Task.Delay(80, ct);
             }
             catch (OperationCanceledException) { break; }
+            catch { }
+        }
+    }
+
+    void SendSsdpNotify(Socket sock)
+    {
+        foreach (var nt in new[] { "upnp:rootdevice", "urn:dial-multiscreen-org:device:dial:1", "urn:dial-multiscreen-org:service:dial:1" })
+        {
+            var notify =
+                "NOTIFY * HTTP/1.1\r\n" +
+                $"HOST: 239.255.255.250:{SsdpPort}\r\n" +
+                "CACHE-CONTROL: max-age=1800\r\n" +
+                $"LOCATION: http://{_lanIp}:{_httpPort}/ssdp/device-desc.xml\r\n" +
+                $"NT: {nt}\r\n" +
+                "NTS: ssdp:alive\r\n" +
+                "SERVER: Windows/11 UPnP/1.1 AiroNotch/1.0\r\n" +
+                $"USN: uuid:{_deviceId}::{nt}\r\n" +
+                "\r\n";
+            try { sock.SendTo(Encoding.ASCII.GetBytes(notify), new IPEndPoint(SsdpGroup, SsdpPort)); }
             catch { }
         }
     }
@@ -1119,6 +1491,8 @@ public sealed class ChromecastEngine : IDisposable
     {
         var buf = new byte[4096];
         var lastAnnounce = DateTime.UtcNow;
+        var castHostLabel = $"{SettingsStore.SanitizeMdnsLabel(_deviceName)}-cast";
+        var instancePrefix = $"AiroNotch-{_deviceId[..6]}";
         while (!ct.IsCancellationRequested)
         {
             try
@@ -1131,7 +1505,9 @@ public sealed class ChromecastEngine : IDisposable
                     {
                         var text = Encoding.ASCII.GetString(buf, 12, n - 12);
                         if (text.Contains("googlecast", StringComparison.OrdinalIgnoreCase) ||
-                            text.Contains("_services", StringComparison.OrdinalIgnoreCase))
+                            text.Contains("_services", StringComparison.OrdinalIgnoreCase) ||
+                            text.Contains(castHostLabel, StringComparison.OrdinalIgnoreCase) ||
+                            text.Contains(instancePrefix, StringComparison.OrdinalIgnoreCase))
                         {
                             lock (_gate) SendCastAnnounceLocked(ttl: 120);
                         }
@@ -1153,77 +1529,85 @@ public sealed class ChromecastEngine : IDisposable
         }
     }
 
+    public byte[] BuildMdnsAnnouncePacket(IPAddress address, uint ttl = 120)
+    {
+        using var ms = new MemoryStream();
+        Span<byte> hdr = stackalloc byte[12];
+        BinaryPrimitives.WriteUInt16BigEndian(hdr[2..4], 0x8400);
+        BinaryPrimitives.WriteUInt16BigEndian(hdr[6..8], 5);
+        ms.Write(hdr);
+
+        var serviceType = "_googlecast._tcp.local";
+        var instance = $"AiroNotch-{_deviceId[..6]}._googlecast._tcp.local";
+        var host = $"{SettingsStore.SanitizeMdnsLabel(_deviceName)}-cast.local";
+
+        WriteName(ms, "_services._dns-sd._udp.local");
+        WriteRRecordHeader(ms, 12, 0x0001, ttl, out var sdLenPos);
+        long sdStart = ms.Position;
+        WriteName(ms, serviceType);
+        PatchLen(ms, sdLenPos, (ushort)(ms.Position - sdStart));
+
+        WriteName(ms, serviceType);
+        WriteRRecordHeader(ms, 12, 0x0001, ttl, out var ptrLenPos);
+        long ptrStart = ms.Position;
+        WriteName(ms, instance);
+        PatchLen(ms, ptrLenPos, (ushort)(ms.Position - ptrStart));
+
+        WriteName(ms, instance);
+        WriteRRecordHeader(ms, 33, 0x8001, ttl, out var srvLenPos);
+        long srvStart = ms.Position;
+        Span<byte> srvPrefix = stackalloc byte[6];
+        BinaryPrimitives.WriteUInt16BigEndian(srvPrefix[4..6], (ushort)_tlsPort);
+        ms.Write(srvPrefix);
+        WriteName(ms, host);
+        PatchLen(ms, srvLenPos, (ushort)(ms.Position - srvStart));
+
+        WriteName(ms, instance);
+        WriteRRecordHeader(ms, 16, 0x8001, ttl, out var txtLenPos);
+        long txtStart = ms.Position;
+        var bs = _deviceId.Length >= 12 ? _deviceId[..12].ToUpperInvariant() : _deviceId.ToUpperInvariant();
+        foreach (var kv in new[]
+        {
+            $"id={_deviceId}",
+            $"cd={_deviceId}",
+            "ve=05",
+            "md=AiroNotch Cast",
+            $"fn={_deviceName}",
+            "ca=4101",
+            $"st={(string.IsNullOrEmpty(_activeSender) ? "0" : "1")}",
+            $"bs={bs}",
+            "ic=/setup/icon.png",
+            "nf=1",
+            $"rs={(string.IsNullOrEmpty(_activeMediaTitle) ? "" : _activeMediaTitle)}",
+        })
+        {
+            var b = Encoding.UTF8.GetBytes(kv);
+            int len = Math.Min(255, b.Length);
+            ms.WriteByte((byte)len);
+            ms.Write(b, 0, len);
+        }
+        PatchLen(ms, txtLenPos, (ushort)(ms.Position - txtStart));
+
+        WriteName(ms, host);
+        WriteRRecordHeader(ms, 1, 0x8001, ttl, out var aLenPos);
+        ms.Write(address.GetAddressBytes());
+        PatchLen(ms, aLenPos, 4);
+
+        return ms.ToArray();
+    }
+
     void SendCastAnnounceLocked(uint ttl)
     {
-        if (_mdnsSock is null || !IPAddress.TryParse(_lanIp, out var ip)) return;
+        if (_mdnsSock is null || !IPAddress.TryParse(_lanIp, out var fallbackIp)) return;
         try
         {
-            using var ms = new MemoryStream();
-            Span<byte> hdr = stackalloc byte[12];
-            BinaryPrimitives.WriteUInt16BigEndian(hdr[2..4], 0x8400);
-            BinaryPrimitives.WriteUInt16BigEndian(hdr[6..8], 5);
-            ms.Write(hdr);
-
-            var serviceType = "_googlecast._tcp.local";
-            var instance = $"AiroNotch-{_deviceId[..6]}._googlecast._tcp.local";
-            var host = $"{SettingsStore.SanitizeMdnsLabel(_deviceName)}-cast.local";
-
-            WriteName(ms, "_services._dns-sd._udp.local");
-            WriteRRecordHeader(ms, 12, ttl, out var sdLenPos);
-            long sdStart = ms.Position;
-            WriteName(ms, serviceType);
-            PatchLen(ms, sdLenPos, (ushort)(ms.Position - sdStart));
-
-            WriteName(ms, serviceType);
-            WriteRRecordHeader(ms, 12, ttl, out var ptrLenPos);
-            long ptrStart = ms.Position;
-            WriteName(ms, instance);
-            PatchLen(ms, ptrLenPos, (ushort)(ms.Position - ptrStart));
-
-            WriteName(ms, instance);
-            WriteRRecordHeader(ms, 33, ttl, out var srvLenPos);
-            long srvStart = ms.Position;
-            Span<byte> srvPrefix = stackalloc byte[6];
-            BinaryPrimitives.WriteUInt16BigEndian(srvPrefix[4..6], (ushort)_tlsPort);
-            ms.Write(srvPrefix);
-            WriteName(ms, host);
-            PatchLen(ms, srvLenPos, (ushort)(ms.Position - srvStart));
-
-            WriteName(ms, instance);
-            WriteRRecordHeader(ms, 16, ttl, out var txtLenPos);
-            long txtStart = ms.Position;
-            foreach (var kv in new[]
-            {
-                $"id={_deviceId}",
-                $"cd={_deviceId}",
-                "ve=05",
-                "md=AiroSharePlay Cast",
-                $"fn={_deviceName}",
-                "ca=4101",
-                $"st={(string.IsNullOrEmpty(_activeSender) ? "0" : "1")}",
-                "nf=1",
-                "rs=",
-            })
-            {
-                var b = Encoding.UTF8.GetBytes(kv);
-                int len = Math.Min(255, b.Length);
-                ms.WriteByte((byte)len);
-                ms.Write(b, 0, len);
-            }
-            PatchLen(ms, txtLenPos, (ushort)(ms.Position - txtStart));
-
-            WriteName(ms, host);
-            WriteRRecordHeader(ms, 1, ttl, out var aLenPos);
-            ms.Write(ip.GetAddressBytes());
-            PatchLen(ms, aLenPos, 4);
-
-            var pkt = ms.ToArray();
             var targets = LanNetworkHelper.GetLanAddresses().Select(a => a.Address).Distinct().ToList();
-            if (targets.Count == 0) targets.Add(ip);
+            if (targets.Count == 0) targets.Add(fallbackIp);
             foreach (var addr in targets)
             {
                 try
                 {
+                    var pkt = BuildMdnsAnnouncePacket(addr, ttl);
                     if (!IPAddress.IsLoopback(addr))
                         _mdnsSock.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, addr.GetAddressBytes());
                     _mdnsSock.SendTo(pkt, new IPEndPoint(MdnsGroup, MdnsPort));
@@ -1246,11 +1630,11 @@ public sealed class ChromecastEngine : IDisposable
         s.WriteByte(0);
     }
 
-    static void WriteRRecordHeader(Stream s, ushort type, uint ttl, out long lenPos)
+    static void WriteRRecordHeader(Stream s, ushort type, ushort rrClass, uint ttl, out long lenPos)
     {
         Span<byte> meta = stackalloc byte[10];
         BinaryPrimitives.WriteUInt16BigEndian(meta[0..2], type);
-        BinaryPrimitives.WriteUInt16BigEndian(meta[2..4], 0x0001);
+        BinaryPrimitives.WriteUInt16BigEndian(meta[2..4], rrClass);
         BinaryPrimitives.WriteUInt32BigEndian(meta[4..8], ttl);
         lenPos = s.Position + 8;
         s.Write(meta);
@@ -1273,6 +1657,7 @@ public sealed class ChromecastEngine : IDisposable
         try { _cts?.Cancel(); } catch { }
         try { _tlsListener?.Stop(); } catch { }
         try { _httpListener?.Stop(); } catch { }
+        try { _httpsListener?.Stop(); } catch { }
         try { _mdnsSock?.Close(); } catch { }
         try { _ssdpSock?.Close(); } catch { }
         foreach (var c in _clients.ToList()) { try { c.Dispose(); } catch { } }
@@ -1280,15 +1665,13 @@ public sealed class ChromecastEngine : IDisposable
         _cts = null;
         _tlsListener = null;
         _httpListener = null;
+        _httpsListener = null;
         _mdnsSock = null;
         _ssdpSock = null;
         _configKey = "";
         _activeSender = "";
         _activeSessionId = "";
-        _activeMediaUrl = "";
-        _lastWebFrameDataUrl = "";
-        _uploadedMediaBytes = null;
-        _playerState = "IDLE";
+        ResetMediaStateLocked();
         if (wasRunning) SessionEnded?.Invoke();
     }
 

@@ -28,6 +28,15 @@ $notes = @'
 ## What's New in __TAG__
 __SECTION__
 
+## Feature Showcase
+| Nearby Drop (AirDrop &amp; Quick Share) | Bluetooth Phone Hub (Calls, Messages &amp; Live Alerts) |
+| :---: | :---: |
+| ![AirDrop &amp; Quick Share](https://raw.githubusercontent.com/asepsayyad007/AiroNotch/__TAG__/docs/media/airdrop-feature.gif) | ![Bluetooth Phone Hub](https://raw.githubusercontent.com/asepsayyad007/AiroNotch/__TAG__/docs/media/bluetooth-calls-messages-notifications.gif) |
+
+| Wireless Screen Mirroring (AirPlay &amp; Cast) | Unified Music &amp; Notch Controls |
+| :---: | :---: |
+| ![AirPlay Mirroring](https://raw.githubusercontent.com/asepsayyad007/AiroNotch/__TAG__/docs/media/airplay-mirroring.gif) | ![Music Controls](https://raw.githubusercontent.com/asepsayyad007/AiroNotch/__TAG__/docs/media/music-controls.gif) |
+
 ## Quick Start
 1. **Install or Run Portable:** Launch `AiroNotch-Setup-__TAG__-win-x64.exe` *(recommended)* or `AiroNotch-Portable-__TAG__-win-x64.exe`.
 2. **Bluetooth Phone Hub & Media:** Connect your **iPhone** or **Android** via the **Bluetooth** tab for live battery, `Recents`, `Contacts`, `Messages`, OTP popups, and **Media** (`AMS` / `Phone Audio`).

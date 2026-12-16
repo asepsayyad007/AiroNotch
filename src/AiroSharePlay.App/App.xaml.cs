@@ -94,11 +94,18 @@ public partial class App : Application
     bool _btControlForPairing;
     bool _btExclusiveActive;
     bool _startupConnectionAnnounced;
+    bool _startupAutoConnectAttempted;
+    bool _startupBatteryReleased;
+    bool _btAutoConnecting;
+    string _lastIncomingCallerName = "";
+    string _lastIncomingCallerPhone = "";
     int _contactsSyncDepth;
     int _recentsSyncDepth;
     int _messagesSyncDepth;
     readonly HashSet<uint> _unackedMissedUids = [];
+    readonly HashSet<uint> _ackedMissedUids = [];
     readonly HashSet<string> _seenMissedKeys = new(StringComparer.Ordinal);
+    readonly BluetoothConnectionStabilityGate _btStability = new();
     bool _missedBaselinePrimed;
     int _unackedMissedExtra;
     string _repairStatusText = "";
@@ -1257,50 +1264,132 @@ public partial class App : Application
         });
         BluetoothHub.StateChanged += () => Dispatcher.BeginInvoke(() =>
         {
+            if (!Settings.BluetoothEnabled)
+            {
+                BluetoothCalls.SetActivePhoneAddress(0);
+                SyncDynamicIsland();
+                return;
+            }
+            if (!BluetoothHub.IsSystemRadioOn)
+            {
+                if (!BluetoothHub.IsScanning && !_startupConnectionAnnounced)
+                {
+                    _startupConnectionAnnounced = true;
+                    if (!_isExiting)
+                        _dynamicIsland?.ShowBluetoothSystemOffNotice();
+                }
+                BluetoothCalls.SetActivePhoneAddress(0);
+                SyncDynamicIsland();
+                return;
+            }
+            var part = GetApprovedPartition();
             if (!BluetoothHub.IsScanning && !_startupConnectionAnnounced)
             {
                 _startupConnectionAnnounced = true;
-                var startupDev = BluetoothHub.Devices.FirstOrDefault(d => d.Connected && d.Kind == "Phone")
-                    ?? BluetoothHub.Devices.FirstOrDefault(d => d.Connected);
+                var startupDev = part.Permitted.FirstOrDefault(d => d.Kind == "Phone")
+                    ?? part.Permitted.FirstOrDefault();
                 if (startupDev is not null && !_isExiting)
                 {
+                    _btStability.MarkConfirmed(BluetoothAccessProfile.NormalizeKey(startupDev.Name));
+                    RememberConnectedBluetoothDevice(startupDev);
                     var name = startupDev.Name;
                     _ = Task.Run(async () =>
                     {
-                        await Task.Delay(2400);
+                        // Start normal first -> announce device Connected -> then show live battery badge
+                        await Task.Delay(1100);
                         if (!_isExiting)
                             await Dispatcher.InvokeAsync(() => _dynamicIsland?.ShowBluetoothConnectionNotice(name, connected: true));
+                        await Task.Delay(3400);
+                        if (!_isExiting)
+                        {
+                            _startupBatteryReleased = true;
+                            await Dispatcher.InvokeAsync(SyncDynamicIsland);
+                        }
                     });
+                }
+                else
+                {
+                    _startupBatteryReleased = true;
+                    if (!_startupAutoConnectAttempted && Settings.BluetoothAutoConnect && HasSavedBluetoothDevice() && !_isExiting)
+                    {
+                        _startupAutoConnectAttempted = true;
+                        _ = Task.Run(async () =>
+                        {
+                            await Task.Delay(1200);
+                            if (!_isExiting)
+                                await Dispatcher.InvokeAsync(() => _ = TryAutoConnectPreviousBluetoothAsync(isRetry: false));
+                        });
+                    }
                 }
             }
 
-            var primaryPhone = BluetoothHub.Devices.FirstOrDefault(d => d.Connected && d.Kind == "Phone" && d.BluetoothAddress != 0);
-            if (primaryPhone is not null)
+            var primaryPhone = GetPermittedPhone(part.Permitted, requireCalls: true)
+                ?? GetPermittedPhone(part.Permitted);
+            if (primaryPhone is not null && primaryPhone.SupportsCalls)
             {
+                RememberConnectedBluetoothDevice(primaryPhone);
                 BluetoothCalls.SetActivePhoneAddress(primaryPhone.BluetoothAddress);
                 if (_autoSyncedPhones.Add(primaryPhone.BluetoothAddress))
-                {
                     _ = SyncAllBluetoothOnConnectAsync();
-                }
             }
             else
             {
                 BluetoothCalls.SetActivePhoneAddress(0);
             }
-            _ = BluetoothMedia.RefreshAudioSinkAvailabilityAsync(BluetoothHub.Devices);
+            _ = BluetoothMedia.RefreshAudioSinkAvailabilityAsync(GetMediaPermittedDevices(part.Permitted));
+            SyncDynamicIsland();
+        });
+        BluetoothHub.SystemRadioChanged += radioOn => Dispatcher.BeginInvoke(() =>
+        {
+            if (!radioOn)
+            {
+                _btAutoConnecting = false;
+                BluetoothCalls.ClearCall();
+                BluetoothCalls.SetActivePhoneAddress(0);
+                BluetoothContacts.ClearRecentCalls();
+                _unackedMissedUids.Clear();
+                _unackedMissedExtra = 0;
+                _missedBaselinePrimed = false;
+                AppleAncs.Pause();
+                _ = BluetoothMedia.RefreshAudioSinkAvailabilityAsync([]);
+                if (Settings.BluetoothEnabled && !_isExiting)
+                    _dynamicIsland?.ShowBluetoothSystemOffNotice();
+            }
+            else if (Settings.BluetoothEnabled && !_isExiting)
+            {
+                AppleAncs.Resume();
+                AppleAncs.Start();
+                _ = BluetoothHub.ScanAsync();
+            }
             SyncDynamicIsland();
         });
         BluetoothHub.ExclusiveDiscoveryChanged += active => Dispatcher.BeginInvoke(() => SetExclusiveBluetoothControl(forScan: active));
         BluetoothHub.DeviceDisconnected += dev => Dispatcher.BeginInvoke(() =>
         {
+            if (!BluetoothAccessProfile.IsDevicePermitted(Settings, dev.Name, dev.BluetoothAddress, dev.Id))
+            {
+                AppLogger.Write("bluetooth", $"Ignored disconnect of unapproved Windows device: {dev.Name}");
+                SyncDynamicIsland();
+                return;
+            }
+            var stableKey = BluetoothAccessProfile.NormalizeKey(dev.Name);
+            bool wasConfirmed = _btStability.RecordDisconnect(stableKey);
+            RememberConnectedBluetoothDevice(dev);
             if (dev.BluetoothAddress != 0)
                 _autoSyncedPhones.Remove(dev.BluetoothAddress);
-            if (!BluetoothHub.Devices.Any(d => d.Connected && d.Kind == "Phone"))
+            var part = GetApprovedPartition();
+            if (!part.Permitted.Any(d => d.Kind == "Phone"))
             {
                 BluetoothContacts.ClearRecentCalls();
                 _unackedMissedUids.Clear();
                 _unackedMissedExtra = 0;
                 _missedBaselinePrimed = false;
+            }
+            if (!wasConfirmed)
+            {
+                AppLogger.Write("bluetooth", $"Suppressed transient disconnect bounce for {dev.Name}");
+                SyncDynamicIsland();
+                return;
             }
             var item = new IslandBluetoothNotificationItem(
                 unchecked((uint)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
@@ -1312,52 +1401,132 @@ public partial class App : Application
             _btNotifications.Insert(0, item);
             if (_btNotifications.Count > 4)
                 _btNotifications.RemoveRange(4, _btNotifications.Count - 4);
-            _dynamicIsland?.ShowBluetoothConnectionNotice(dev.Name, connected: false);
+            _dynamicIsland?.ShowBluetoothConnectionNotice(dev.Name, connected: false, allowRetry: HasSavedBluetoothDevice());
             SyncDynamicIsland();
         });
         BluetoothHub.DeviceConnected += dev => Dispatcher.BeginInvoke(() =>
         {
-            BluetoothHub.StopLiveDiscovery();
-            SetExclusiveBluetoothControl(forScan: false, forPairing: false);
-            _dynamicIsland?.ShowBluetoothConnectionNotice(dev.Name, connected: true);
+            if (!BluetoothAccessProfile.IsDevicePermitted(Settings, dev.Name, dev.BluetoothAddress, dev.Id))
+            {
+                AppLogger.Write("bluetooth", $"Blocked unapproved Windows connection: {dev.Name} ({dev.Kind})");
+                SyncDynamicIsland();
+                return;
+            }
+            var stableKey = BluetoothAccessProfile.NormalizeKey(dev.Name);
+            if (_btStability.IsConfirmed(stableKey))
+            {
+                RememberConnectedBluetoothDevice(dev);
+                SyncDynamicIsland();
+                return;
+            }
+            int gen = _btStability.BeginConnect(stableKey);
+            _startupBatteryReleased = false;
             SyncDynamicIsland();
+            _ = Task.Run(async () =>
+            {
+                // Confirm the connection remains stable past Windows Classic/BLE teardown bounces before announcing Connected
+                await Task.Delay(1800);
+                if (_isExiting) return;
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    bool stillConnected = GetApprovedPartition().Permitted.Any(d =>
+                        d.Connected && string.Equals(BluetoothAccessProfile.NormalizeKey(d.Name), stableKey, StringComparison.Ordinal));
+                    if (!stillConnected || !_btStability.TryConfirm(stableKey, gen))
+                    {
+                        AppLogger.Write("bluetooth", $"Suppressed transient connect bounce for {dev.Name}");
+                        return;
+                    }
+                    RememberConnectedBluetoothDevice(dev);
+                    _btAutoConnecting = false;
+                    BluetoothHub.StopLiveDiscovery();
+                    SetExclusiveBluetoothControl(forScan: false, forPairing: false);
+                    _dynamicIsland?.ShowBluetoothConnectionNotice(dev.Name, connected: true);
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(3400);
+                        if (!_isExiting)
+                        {
+                            _startupBatteryReleased = true;
+                            await Dispatcher.InvokeAsync(SyncDynamicIsland);
+                        }
+                    });
+                    SyncDynamicIsland();
+                });
+            });
         });
         BluetoothHub.DeviceChargingChanged += (dev, justStarted) => Dispatcher.BeginInvoke(() =>
         {
+            if (!BluetoothAccessProfile.IsDevicePermitted(Settings, dev.Name, dev.BluetoothAddress, dev.Id))
+                return;
+            var profile = BluetoothAccessProfile.FindMatch(Settings.ApprovedBluetoothDevices, dev);
+            if (profile is { AllowMediaAndBattery: false })
+                return;
             if (dev.BatteryPercent is int pct)
             {
                 _dynamicIsland?.ShowMobileChargingEffect(dev.Name, pct, dev.ChargeDelta, justStarted);
                 SyncDynamicIsland();
             }
         });
+        AppleAncs.DeviceAccessPredicate = (name, addr, id) =>
+            BluetoothAccessProfile.IsDevicePermitted(Settings, name, addr, id);
+        BluetoothCalls.CallFilterPredicate = rec =>
+            IsDevicePermissionAllowed(rec.DeviceName, AppleAncs.ConnectedBluetoothAddress, perm: "calls");
         AppleAncs.Log += line => AppLogger.Write("ancs", line);
         AppleAncs.CallStateChanged += rec => Dispatcher.BeginInvoke(() =>
         {
-            if (string.Equals(rec.State.ToString(), "Ringing", StringComparison.OrdinalIgnoreCase))
+            if (!IsDevicePermissionAllowed(rec.DeviceName, AppleAncs.ConnectedBluetoothAddress, perm: "calls"))
+                return;
+            if (rec.State == PluginCallState.Incoming)
+            {
+                if (!string.IsNullOrWhiteSpace(rec.CallerName)) _lastIncomingCallerName = rec.CallerName.Trim();
+                if (!string.IsNullOrWhiteSpace(rec.PhoneNumber)) _lastIncomingCallerPhone = rec.PhoneNumber.Trim();
                 BluetoothContacts.RecordCallEntry(rec.PhoneNumber, rec.CallerName, "Incoming");
+            }
+            else if (rec.State == PluginCallState.Idle)
+            {
+                _ = AutoRefreshRecentsAfterCallAsync();
+            }
         });
         AppleAncs.NotificationReceived += n => Dispatcher.BeginInvoke(() =>
         {
+            var devName = AppleAncs.ConnectedDeviceName;
+            if (!IsDevicePermissionAllowed(devName, AppleAncs.ConnectedBluetoothAddress, perm: "notifications"))
+                return;
+            bool allowMsg = IsDevicePermissionAllowed(devName, AppleAncs.ConnectedBluetoothAddress, perm: "messages");
+            var displayTitle = BluetoothContacts.ResolveContactName(n.Title);
+            if (string.IsNullOrWhiteSpace(displayTitle))
+                displayTitle = n.Title;
             var item = new IslandBluetoothNotificationItem(
-                n.Uid, n.AppName, n.Title, n.Message, n.ReceivedAtUtc.ToLocalTime().ToString("t"), n.IsMessage);
+                n.Uid, n.AppName, displayTitle, n.Message, n.ReceivedAtUtc.ToLocalTime().ToString("t"), n.IsMessage, n.IsSilent);
             _btNotifications.RemoveAll(x => x.Uid == item.Uid);
             _btNotifications.Insert(0, item);
             if (_btNotifications.Count > 4)
                 _btNotifications.RemoveRange(4, _btNotifications.Count - 4);
-            if (n.IsMessage)
-                BluetoothMessages.AddIncomingFromNotification(n.Title, n.Message, n.AppName, $"ancs-{n.Uid}", markUnread: true);
+            if (n.IsMessage && allowMsg)
+                BluetoothMessages.AddIncomingFromNotification(displayTitle, n.Message, n.AppName, $"ancs-{n.Uid}", markUnread: true);
             if (n.CategoryId == AncsProtocol.CatMissedCall)
             {
-                _unackedMissedUids.Add(n.Uid);
-                BluetoothContacts.RecordCallEntry(n.Subtitle, n.Title, "Missed");
+                bool viewingRecents = _dynamicIsland?.IsViewingBtRecents == true;
+                if (!n.IsPreExisting && !_ackedMissedUids.Contains(n.Uid) && !viewingRecents)
+                    _unackedMissedUids.Add(n.Uid);
+
+                var bestNum = !string.IsNullOrWhiteSpace(n.Subtitle) ? n.Subtitle : _lastIncomingCallerPhone;
+                var bestName = !string.IsNullOrWhiteSpace(displayTitle) &&
+                               !string.Equals(displayTitle, "Phone", StringComparison.OrdinalIgnoreCase) &&
+                               !string.Equals(displayTitle, "Missed Call", StringComparison.OrdinalIgnoreCase)
+                    ? displayTitle
+                    : _lastIncomingCallerName;
+                BluetoothContacts.RecordCallEntry(bestNum, bestName, "Missed");
+                if (!n.IsPreExisting)
+                    _ = AutoRefreshRecentsAfterCallAsync();
             }
             if (!n.IsPreExisting)
             {
-                var otp = OtpExtractor.TryExtract(n.Title, n.Message, n.AppName);
-                if (otp is not null)
+                var otp = OtpExtractor.TryExtract(displayTitle, n.Message, n.AppName);
+                if (otp is not null && allowMsg)
                     _dynamicIsland?.ShowOtpPopup(otp.Code, otp.Source, n.AppName);
                 else
-                    _dynamicIsland?.ShowBluetoothNotification(n.AppName, n.Title, n.Message, n.IsMessage);
+                    _dynamicIsland?.ShowBluetoothNotification(n.AppName, displayTitle, n.Message, n.IsMessage);
             }
             SyncDynamicIsland();
         });
@@ -1377,21 +1546,49 @@ public partial class App : Application
         AppleAncs.BleDisconnectedHook = () => BluetoothMedia.DetachBleDevice();
         BluetoothPairing.OnCompletedRefreshAsync = async (target, isPermRepair) =>
         {
-            AppleAncs.Restart();
             await BluetoothHub.ScanAsync(includeNearbyBleSweep: false);
-            var addrs = BluetoothHub.Devices
-                .Where(d => d.Connected && d.BluetoothAddress != 0)
+            var matchedLive = BluetoothHub.Devices.FirstOrDefault(d =>
+                (target.BluetoothAddress != 0 && d.BluetoothAddress == target.BluetoothAddress) ||
+                (!string.IsNullOrWhiteSpace(target.Id) && string.Equals(d.Id, target.Id, StringComparison.OrdinalIgnoreCase)) ||
+                string.Equals(BluetoothAccessProfile.NormalizeKey(d.Name), BluetoothAccessProfile.NormalizeKey(target.Name), StringComparison.Ordinal));
+            var resolvedAddr = matchedLive?.BluetoothAddress is > 0 ? matchedLive.BluetoothAddress : target.BluetoothAddress;
+            var resolvedKind = !string.IsNullOrWhiteSpace(matchedLive?.Kind) ? matchedLive.Kind : target.Kind;
+            var resolvedName = !string.IsNullOrWhiteSpace(matchedLive?.Name) ? matchedLive.Name : target.Name;
+            await Dispatcher.InvokeAsync(() =>
+            {
+                BluetoothAccessProfile.ApproveOrUpdate(
+                    Settings.ApprovedBluetoothDevices,
+                    matchedLive?.Id ?? target.Id,
+                    resolvedName,
+                    resolvedKind,
+                    resolvedAddr,
+                    target.IsBle);
+                if (matchedLive is not null)
+                    RememberConnectedBluetoothDevice(matchedLive);
+                else
+                    SettingsStore.Save(Settings);
+                SyncDynamicIsland();
+            });
+
+            AppleAncs.Restart();
+            SetExclusiveBluetoothControl(forPairing: false);
+            var permitted = GetApprovedPartition().Permitted;
+            var addrs = permitted
+                .Where(d => d.BluetoothAddress != 0 && IsDevicePermissionAllowed(d.Name, d.BluetoothAddress, "messages"))
                 .Select(d => d.BluetoothAddress)
                 .ToArray();
-            if (target.BluetoothAddress != 0 && !addrs.Contains(target.BluetoothAddress))
-                addrs = [target.BluetoothAddress, .. addrs];
+            if (resolvedAddr != 0 && !addrs.Contains(resolvedAddr) &&
+                IsDevicePermissionAllowed(resolvedName, resolvedAddr, "messages"))
+            {
+                addrs = [resolvedAddr, .. addrs];
+            }
             bool cOk = true;
             bool mOk = true;
             if (addrs.Length > 0)
             {
                 (cOk, _) = await BluetoothContacts.SyncFromBluetoothDevicesAsync(addrs);
                 await BluetoothContacts.SyncRecentCallsAsync(addrs);
-                (mOk, _) = await BluetoothMessages.SyncInboxAsync(addrs[0]);
+                (mOk, _) = await BluetoothMessages.SyncInboxAsync(addrs[0], BluetoothContacts.Contacts);
             }
             if (isPermRepair)
             {
@@ -1434,10 +1631,17 @@ public partial class App : Application
         BluetoothContacts.Changed += () => Dispatcher.BeginInvoke(SyncDynamicIsland);
         BluetoothMessages.Changed += () => Dispatcher.BeginInvoke(SyncDynamicIsland);
         BluetoothContacts.LoadLocal();
-        AppleAncs.Start();
-        BluetoothHub.StartMonitoring();
+        if (Settings.BluetoothEnabled)
+        {
+            AppleAncs.Start();
+            BluetoothHub.StartMonitoring();
+            _ = BluetoothHub.ScanAsync();
+        }
+        else
+        {
+            BluetoothHub.ClearStateForDisabled();
+        }
         _ = CheckPhoneLinkAtStartupAsync();
-        _ = BluetoothHub.ScanAsync();
         Plugins.OnClipboardGet = () => Dispatcher.Invoke(() => PcClipboard.TryRead()?.Text);
         Plugins.OnClipboardSet = txt => Dispatcher.Invoke(() => { SuppressClipboardEcho(); PcClipboard.TryWriteText(txt); });
         Plugins.OnOpenUrl = url =>
@@ -1495,19 +1699,33 @@ public partial class App : Application
         Interlocked.Increment(ref _contactsSyncDepth);
         Interlocked.Increment(ref _recentsSyncDepth);
         Interlocked.Increment(ref _messagesSyncDepth);
+        bool pbapDecremented = false;
         _ = Dispatcher.BeginInvoke(SyncDynamicIsland);
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(24));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
             await BluetoothHub.ScanAsync(includeNearbyBleSweep: false, cts.Token);
-            var addrs = BluetoothHub.Devices
-                .Where(d => d.Connected && d.BluetoothAddress != 0)
+            var addrs = GetApprovedPartition().Permitted
+                .Where(d => d.BluetoothAddress != 0 && IsDevicePermissionAllowed(d.Name, d.BluetoothAddress, "messages"))
                 .Select(d => d.BluetoothAddress)
                 .ToArray();
 
-            var msgTask = SyncMessagesCoreAsync(cts.Token);
-            await BluetoothContacts.SyncContactsAndRecentsAsync(addrs, cts.Token);
-            await Dispatcher.InvokeAsync(EvaluateSyncedMissedCalls);
+            var msgTask = addrs.Length > 0 ? SyncMessagesCoreAsync(cts.Token) : Task.CompletedTask;
+            try
+            {
+                if (addrs.Length > 0)
+                {
+                    await BluetoothContacts.SyncContactsAndRecentsAsync(addrs, cts.Token);
+                    await Dispatcher.InvokeAsync(EvaluateSyncedMissedCalls);
+                }
+            }
+            finally
+            {
+                pbapDecremented = true;
+                Interlocked.Decrement(ref _contactsSyncDepth);
+                Interlocked.Decrement(ref _recentsSyncDepth);
+                _ = Dispatcher.BeginInvoke(SyncDynamicIsland);
+            }
             await msgTask;
         }
         catch (Exception ex)
@@ -1516,8 +1734,11 @@ public partial class App : Application
         }
         finally
         {
-            Interlocked.Decrement(ref _contactsSyncDepth);
-            Interlocked.Decrement(ref _recentsSyncDepth);
+            if (!pbapDecremented)
+            {
+                Interlocked.Decrement(ref _contactsSyncDepth);
+                Interlocked.Decrement(ref _recentsSyncDepth);
+            }
             Interlocked.Decrement(ref _messagesSyncDepth);
             _ = Dispatcher.BeginInvoke(SyncDynamicIsland);
         }
@@ -1527,8 +1748,8 @@ public partial class App : Application
     {
         try
         {
-            var phone = BluetoothHub.Devices.FirstOrDefault(d => d.Connected && d.Kind == "Phone" && d.BluetoothAddress != 0);
-            await BluetoothMessages.SyncInboxAsync(phone?.BluetoothAddress ?? 0, ct);
+            var phone = GetPermittedPhone(GetApprovedPartition().Permitted, requireMessages: true);
+            await BluetoothMessages.SyncInboxAsync(phone?.BluetoothAddress ?? 0, BluetoothContacts.Contacts, ct);
         }
         catch (Exception ex)
         {
@@ -1544,8 +1765,8 @@ public partial class App : Application
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             await BluetoothHub.ScanAsync(includeNearbyBleSweep: false, cts.Token);
-            var addrs = BluetoothHub.Devices
-                .Where(d => d.Connected && d.BluetoothAddress != 0)
+            var addrs = GetApprovedPartition().Permitted
+                .Where(d => d.BluetoothAddress != 0 && IsDevicePermissionAllowed(d.Name, d.BluetoothAddress, "messages"))
                 .Select(d => d.BluetoothAddress)
                 .ToArray();
             await BluetoothContacts.SyncFromBluetoothDevicesAsync(addrs, cts.Token);
@@ -1567,12 +1788,21 @@ public partial class App : Application
         _ = Dispatcher.BeginInvoke(SyncDynamicIsland);
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            await BluetoothHub.ScanAsync(includeNearbyBleSweep: false, cts.Token);
-            var addrs = BluetoothHub.Devices
-                .Where(d => d.Connected && d.BluetoothAddress != 0)
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(28));
+            var addrs = GetApprovedPartition().Permitted
+                .Where(d => d.BluetoothAddress != 0 && IsDevicePermissionAllowed(d.Name, d.BluetoothAddress, "messages"))
+                .OrderByDescending(d => d.Kind == "Phone")
                 .Select(d => d.BluetoothAddress)
                 .ToArray();
+            if (addrs.Length == 0)
+            {
+                await BluetoothHub.ScanAsync(includeNearbyBleSweep: false, cts.Token);
+                addrs = GetApprovedPartition().Permitted
+                    .Where(d => d.BluetoothAddress != 0 && IsDevicePermissionAllowed(d.Name, d.BluetoothAddress, "messages"))
+                    .OrderByDescending(d => d.Kind == "Phone")
+                    .Select(d => d.BluetoothAddress)
+                    .ToArray();
+            }
             await BluetoothContacts.SyncRecentCallsAsync(addrs, cts.Token);
             await Dispatcher.InvokeAsync(EvaluateSyncedMissedCalls);
         }
@@ -1587,12 +1817,163 @@ public partial class App : Application
         }
     }
 
+    BluetoothPartitionResult GetApprovedPartition() =>
+        BluetoothAccessProfile.Partition(Settings, BluetoothHub.Devices);
+
+    BluetoothDeviceItem? GetPermittedPhone(
+        IReadOnlyList<BluetoothDeviceItem> permitted,
+        bool requireCalls = false,
+        bool requireMessages = false)
+    {
+        foreach (var d in permitted)
+        {
+            if (!string.Equals(d.Kind, "Phone", StringComparison.OrdinalIgnoreCase)) continue;
+            if (requireCalls && !IsDevicePermissionAllowed(d.Name, d.BluetoothAddress, "calls")) continue;
+            if (requireMessages && !IsDevicePermissionAllowed(d.Name, d.BluetoothAddress, "messages")) continue;
+            return d;
+        }
+        return null;
+    }
+
+    IReadOnlyList<BluetoothDeviceItem> GetMediaPermittedDevices(IReadOnlyList<BluetoothDeviceItem> permitted) =>
+        permitted.Where(d => IsDevicePermissionAllowed(d.Name, d.BluetoothAddress, "media")).ToList();
+
+    bool IsDevicePermissionAllowed(string? name, ulong btAddress, string perm, string id = "")
+    {
+        if (!Settings.StrictAppBluetoothProfileOnly)
+            return true;
+        var match = BluetoothAccessProfile.FindMatch(Settings.ApprovedBluetoothDevices, name, btAddress, id);
+        if (match is null) return false;
+        return perm switch
+        {
+            "calls" => match.AllowCalls,
+            "messages" => match.AllowMessagesAndContacts,
+            "notifications" => match.AllowNotifications,
+            "media" => match.AllowMediaAndBattery,
+            _ => true,
+        };
+    }
+
+    bool HasSavedBluetoothDevice() =>
+        BluetoothAccessProfile.SelectStartupTarget(Settings) is not null;
+
+    void RememberConnectedBluetoothDevice(BluetoothDeviceItem dev)
+    {
+        if (dev is null || string.IsNullOrWhiteSpace(dev.Name) ||
+            (dev.BluetoothAddress == 0 && string.IsNullOrWhiteSpace(dev.Id)) ||
+            !BluetoothAccessProfile.IsDevicePermitted(Settings, dev.Name, dev.BluetoothAddress, dev.Id))
+            return;
+
+        // Keep Phone as primary auto-connect target unless no Phone has ever been saved.
+        if (!string.Equals(dev.Kind, "Phone", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Settings.LastBluetoothKind, "Phone", StringComparison.OrdinalIgnoreCase) &&
+            HasSavedBluetoothDevice())
+            return;
+
+        bool changed =
+            Settings.LastBluetoothAddress != dev.BluetoothAddress ||
+            !string.Equals(Settings.LastBluetoothName, dev.Name, StringComparison.Ordinal) ||
+            !string.Equals(Settings.LastBluetoothId, dev.Id, StringComparison.Ordinal) ||
+            !string.Equals(Settings.LastBluetoothKind, dev.Kind, StringComparison.OrdinalIgnoreCase);
+
+        if (!changed) return;
+        Settings.LastBluetoothAddress = dev.BluetoothAddress;
+        Settings.LastBluetoothName = dev.Name.Trim();
+        Settings.LastBluetoothId = dev.Id;
+        Settings.LastBluetoothKind = string.IsNullOrWhiteSpace(dev.Kind) ? "Phone" : dev.Kind;
+        Settings.LastBluetoothIsBle = dev.Transport.Contains("LE", StringComparison.OrdinalIgnoreCase);
+        SettingsStore.Save(Settings);
+    }
+
+    async Task TryAutoConnectPreviousBluetoothAsync(bool isRetry, string? specificProfileKey = null)
+    {
+        if (_isExiting || _btAutoConnecting || !Settings.BluetoothEnabled || !BluetoothHub.IsSystemRadioOn)
+        {
+            if (Settings.BluetoothEnabled && !BluetoothHub.IsSystemRadioOn && !_isExiting)
+                _dynamicIsland?.ShowBluetoothSystemOffNotice();
+            return;
+        }
+        ApprovedBluetoothDevice? chosen = !string.IsNullOrWhiteSpace(specificProfileKey)
+            ? Settings.ApprovedBluetoothDevices.FirstOrDefault(p =>
+                string.Equals(BluetoothAccessProfile.GetProfileKey(p), specificProfileKey, StringComparison.OrdinalIgnoreCase))
+            : BluetoothAccessProfile.SelectStartupTarget(Settings);
+        if (chosen is null) return;
+
+        var target = new BtPairingTarget(
+            chosen.Id,
+            chosen.Name,
+            chosen.Kind,
+            chosen.BluetoothAddress,
+            IsPaired: true,
+            IsBle: chosen.IsBle);
+
+        _btAutoConnecting = true;
+        _dynamicIsland?.ShowBluetoothConnecting(target.Name);
+        SyncDynamicIsland();
+        bool pairedFound = false;
+        string resolvedName = target.Name;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(22));
+            (pairedFound, resolvedName) = await BluetoothPairingService.TryAutoConnectProfilesAsync(target, cts.Token);
+            AppleAncs.Restart();
+
+            for (int attempt = 0; attempt < 3 && !cts.IsCancellationRequested; attempt++)
+            {
+                await BluetoothHub.ScanAsync(includeNearbyBleSweep: false, cts.Token);
+                var permitted = GetApprovedPartition().Permitted;
+                var connectedDev = permitted.FirstOrDefault(d =>
+                    d.Connected &&
+                    ((target.BluetoothAddress != 0 && d.BluetoothAddress == target.BluetoothAddress) ||
+                     string.Equals(BluetoothAccessProfile.NormalizeKey(d.Name), BluetoothAccessProfile.NormalizeKey(resolvedName), StringComparison.Ordinal) ||
+                     d.Kind == "Phone"));
+                if (connectedDev is not null)
+                {
+                    _btStability.MarkConfirmed(BluetoothAccessProfile.NormalizeKey(connectedDev.Name));
+                    RememberConnectedBluetoothDevice(connectedDev);
+                    _btAutoConnecting = false;
+                    _startupBatteryReleased = false;
+                    _dynamicIsland?.ShowBluetoothConnectionNotice(connectedDev.Name, connected: true);
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(3400);
+                        if (!_isExiting)
+                        {
+                            _startupBatteryReleased = true;
+                            await Dispatcher.InvokeAsync(SyncDynamicIsland);
+                        }
+                    });
+                    SyncDynamicIsland();
+                    return;
+                }
+                if (attempt < 2)
+                    await Task.Delay(1000, cts.Token);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Write("bluetooth", $"Auto-connect ({(isRetry ? "retry" : "startup")}) error: {ex.Message}");
+        }
+        finally
+        {
+            _btAutoConnecting = false;
+        }
+
+        if (!_isExiting && !GetApprovedPartition().Permitted.Any(d => d.Connected && d.Kind == "Phone"))
+        {
+            _dynamicIsland?.ShowBluetoothRetryNotice(
+                resolvedName,
+                pairedFound ? "Not Reachable" : "Disconnected");
+            SyncDynamicIsland();
+        }
+    }
+
     void EvaluateSyncedMissedCalls()
     {
         var missed = BluetoothContacts.RecentCalls
             .Where(r => string.Equals(r.CallType, "Missed", StringComparison.OrdinalIgnoreCase))
             .ToList();
-        if (!_missedBaselinePrimed)
+        if (!_missedBaselinePrimed || _dynamicIsland?.IsViewingBtRecents == true)
         {
             _missedBaselinePrimed = true;
             foreach (var r in missed)
@@ -1605,6 +1986,17 @@ public partial class App : Application
             if (_seenMissedKeys.Add(key))
                 _unackedMissedExtra++;
         }
+    }
+
+    async Task AutoRefreshRecentsAfterCallAsync()
+    {
+        try
+        {
+            await Task.Delay(1400).ConfigureAwait(false);
+            if (_isExiting || !Settings.BluetoothEnabled || !BluetoothHub.IsSystemRadioOn) return;
+            await SyncBluetoothRecentCallsAsync().ConfigureAwait(false);
+        }
+        catch { }
     }
 
     async Task SyncBluetoothMessagesAsync()
@@ -1625,18 +2017,23 @@ public partial class App : Application
 
     async Task SendBluetoothMessageAsync(string recipient, string body)
     {
-        var clean = BluetoothCallService.SanitizePhoneNumber(recipient);
-        var contact = BluetoothContacts.Contacts.FirstOrDefault(c =>
-            string.Equals(BluetoothCallService.SanitizePhoneNumber(c.Phone), clean, StringComparison.Ordinal) ||
-            string.Equals(c.Name.Trim(), recipient.Trim(), StringComparison.OrdinalIgnoreCase));
-        var displayName = contact?.Name ?? recipient.Trim();
+        var contact = BluetoothContacts.FindContact(recipient);
+        var displayName = contact?.Name ?? BluetoothContacts.ResolveContactName(recipient);
+        if (string.IsNullOrWhiteSpace(displayName))
+            displayName = recipient.Trim();
         var targetNum = contact?.Phone ?? recipient;
 
         _dynamicIsland?.ShowBluetoothOutgoingMessageNotice(displayName, body, isCompleted: false, ok: true);
         try
         {
-            var phone = BluetoothHub.Devices.FirstOrDefault(d => d.Connected && d.Kind == "Phone" && d.BluetoothAddress != 0);
-            var (ok, _) = await BluetoothMessages.SendSmsAsync(phone?.BluetoothAddress ?? 0, targetNum, body);
+            var phone = GetPermittedPhone(GetApprovedPartition().Permitted, requireMessages: true);
+            if (phone is null || phone.BluetoothAddress == 0)
+            {
+                _dynamicIsland?.ShowBluetoothOutgoingMessageNotice(displayName, "Approve a phone inside AiroNotch to send messages.", isCompleted: true, ok: false);
+                SyncDynamicIsland();
+                return;
+            }
+            var (ok, _) = await BluetoothMessages.SendSmsAsync(phone.BluetoothAddress, targetNum, body);
             _dynamicIsland?.ShowBluetoothOutgoingMessageNotice(displayName, body, isCompleted: true, ok: ok);
         }
         catch (Exception ex)
@@ -1651,12 +2048,13 @@ public partial class App : Application
     {
         if (forScan.HasValue) _btControlForScan = forScan.Value;
         if (forPairing.HasValue) _btControlForPairing = forPairing.Value;
-        bool wantExclusive = _btControlForScan || _btControlForPairing;
+        // Only active in-app pairing/unpairing pauses ANCS & QuickShare; passive scans run alongside ANCS.
+        bool wantExclusive = _btControlForPairing;
         if (wantExclusive == _btExclusiveActive) return;
         _btExclusiveActive = wantExclusive;
         if (wantExclusive)
         {
-            AppLogger.Write("bluetooth", "Acquiring exclusive Bluetooth control for scan/pairing");
+            AppLogger.Write("bluetooth", "Acquiring exclusive Bluetooth control for pairing");
             AppleAncs.Pause();
             QuickShare.SetBluetoothPausedForPairing(true);
         }
@@ -1672,8 +2070,9 @@ public partial class App : Application
     {
         try
         {
-            var phone = BluetoothHub.Devices.FirstOrDefault(d => d.Connected && d.Kind == "Phone")
-                ?? BluetoothHub.Devices.FirstOrDefault(d => d.Connected);
+            var permitted = GetApprovedPartition().Permitted;
+            var phone = permitted.FirstOrDefault(d => d.Kind == "Phone")
+                ?? permitted.FirstOrDefault();
             if (phone is not null)
             {
                 BluetoothPairing.BeginRequest(
@@ -1715,6 +2114,48 @@ public partial class App : Application
         catch (Exception ex)
         {
             _repairStatusText = $"Bluetooth repair failed: {ex.Message}";
+        }
+        SyncDynamicIsland();
+    }
+
+    async Task TurnOnSystemBluetoothAsync()
+    {
+        if (_isExiting) return;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            bool ok = await BluetoothHubService.SetSystemRadioOnAsync(true, cts.Token);
+            if (ok)
+            {
+                if (!Settings.BluetoothEnabled)
+                {
+                    Settings.BluetoothEnabled = true;
+                    SettingsStore.Save(Settings);
+                }
+                AppleAncs.Resume();
+                AppleAncs.Start();
+                BluetoothHub.StartMonitoring();
+                await BluetoothHub.ScanAsync(includeNearbyBleSweep: false, cts.Token);
+                if (BluetoothAccessProfile.SelectStartupTarget(Settings) is not null &&
+                    GetApprovedPartition().Permitted.Count == 0 &&
+                    Settings.BluetoothAutoConnect)
+                {
+                    await TryAutoConnectPreviousBluetoothAsync(isRetry: true);
+                }
+                else
+                {
+                    _dynamicIsland?.ShowBluetoothConnectionNotice("Bluetooth", connected: true);
+                }
+            }
+            else
+            {
+                _dynamicIsland?.ShowBluetoothSystemOffNotice();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Write("bluetooth", $"TurnOnSystemBluetoothAsync failed: {ex.Message}");
+            _dynamicIsland?.ShowBluetoothSystemOffNotice();
         }
         SyncDynamicIsland();
     }
@@ -1788,8 +2229,11 @@ public partial class App : Application
             ClipboardHistory.AddText("PC", captured.Text, captured.Rtf);
         }
         RefreshClipboardCollection();
-        _dynamicIsland?.ShowCompactClipboardNotice($"Clipboard : Copied ({captured.Kind})", isOutgoing: false);
-        if (!silent) AppLogger.Write("clipboard", $"Captured PC clipboard ({captured.Kind})");
+        if (!silent)
+        {
+            _dynamicIsland?.ShowCompactClipboardNotice($"Clipboard : Copied ({captured.Kind})", isOutgoing: false);
+            AppLogger.Write("clipboard", $"Captured PC clipboard ({captured.Kind})");
+        }
     }
 
     public ClipboardItem? StageTextForMobile(string text)
@@ -2566,6 +3010,7 @@ public partial class App : Application
         if (_isExiting) return;
         _isExiting = true;
         AppLogger.Write("ui", "QuitCleanly starting");
+        AirDropSoundPlayer.StopIncomingCallTune();
         _watchdogTimer?.Stop();
         _mediaTimer?.Stop();
         _sweepTimer?.Stop();
@@ -2715,6 +3160,30 @@ public partial class App : Application
         }
         island.ExpireCompactServiceBannerForTest();
 
+        island.SetModeForTest(IslandDisplayMode.Compact);
+        island.UpdateSnapshot(BuildIslandSnapshot() with
+        {
+            Bluetooth = new IslandBluetoothSnapshot(
+                false, "1 connected",
+                [new IslandBluetoothDeviceItem("p1", "Test iPhone", "Phone", true, true, null, IsBatteryPending: true)]),
+        });
+        if (!island.IsCompactBatteryLoadingVisible || island.IsCompactBatteryTextVisible)
+        {
+            Console.Error.WriteLine("FAIL: Pending phone battery should show loading bar instead of % text");
+            return 1;
+        }
+        island.UpdateSnapshot(BuildIslandSnapshot() with
+        {
+            Bluetooth = new IslandBluetoothSnapshot(
+                false, "1 connected",
+                [new IslandBluetoothDeviceItem("p1", "Test iPhone", "Phone", true, true, 43, IsBatteryPending: false)]),
+        });
+        if (island.IsCompactBatteryLoadingVisible || !island.IsCompactBatteryTextVisible)
+        {
+            Console.Error.WriteLine("FAIL: Verified phone battery should replace loading bar with % text");
+            return 1;
+        }
+
         var switchDlg = new NetworkSwitchDialog { ShowInTaskbar = false, Left = -32000, Top = -32000 };
         switchDlg.UpdateSwitch(
             new NetworkSwitchEvent("Switched from Wi-Fi to Ethernet", "Switched live without restart.", "Wi-Fi (Home-5G) · 192.168.1.24", "Ethernet · 192.168.1.88"),
@@ -2856,6 +3325,29 @@ public partial class App : Application
             Console.Error.WriteLine($"FAIL: DynamicIslandWindow settled idle expected tight width & AM/PM clock (got width={island.CurrentNotchWidth}, right='{island.CompactRightLabel}')");
             return 1;
         }
+        island.ShowBluetoothConnecting("Asep's iPhone");
+        island.SetModeForTest(IslandDisplayMode.Compact);
+        if (!island.IsCompactTitleVisible || !island.CompactTitleLabel.Contains("Connecting", StringComparison.Ordinal) ||
+            !island.CompactTitleLabel.Contains("Asep's iPhone", StringComparison.Ordinal) || island.IsCompactRetryVisible)
+        {
+            Console.Error.WriteLine($"FAIL: Relaxed island connecting banner mismatch ('{island.CompactTitleLabel}', retryVisible={island.IsCompactRetryVisible})");
+            return 1;
+        }
+        island.ShowBluetoothConnectionNotice("Asep's iPhone", connected: false, allowRetry: true);
+        island.SetModeForTest(IslandDisplayMode.Compact);
+        if (!island.IsCompactTitleVisible || !island.CompactTitleLabel.Contains("Disconnected", StringComparison.Ordinal) || !island.IsCompactRetryVisible)
+        {
+            Console.Error.WriteLine($"FAIL: Relaxed island disconnect + Retry pill mismatch ('{island.CompactTitleLabel}', retryVisible={island.IsCompactRetryVisible})");
+            return 1;
+        }
+        island.ShowBluetoothConnectionNotice("Asep's iPhone", connected: true);
+        island.SetModeForTest(IslandDisplayMode.Compact);
+        if (!island.IsCompactTitleVisible || !island.CompactTitleLabel.Contains("Connected", StringComparison.Ordinal) || island.IsCompactRetryVisible)
+        {
+            Console.Error.WriteLine($"FAIL: Relaxed island connected banner mismatch ('{island.CompactTitleLabel}', retryVisible={island.IsCompactRetryVisible})");
+            return 1;
+        }
+        island.ExpireCompactServiceBannerForTest();
         island.UpdateSnapshot(sampleWithWifi with { ActiveMedia = null, ChromecastActiveDevice = "Pixel 9", ContactsOnlyCount = 1 });
         island.SetModeForTest(IslandDisplayMode.Expanded);
         foreach (var theme in IslandThemes.All)
@@ -3023,6 +3515,185 @@ public partial class App : Application
         island.SetModeForTest(IslandDisplayMode.Expanded);
         island.UpdateLayout();
 
+        island.SelectHubTab(IslandHubTab.Bluetooth);
+        island.SetModeForTest(IslandDisplayMode.Expanded);
+        island.UpdateLayout();
+        if (island.ActiveBtSubTab != "Recents")
+        {
+            Console.Error.WriteLine($"FAIL: Bluetooth hub tab must default to Recents (got '{island.ActiveBtSubTab}')");
+            return 1;
+        }
+
+        // Hidden mode incoming call must untuck the island immediately, show PhoneCall mode, and request incoming call tune
+        island.TuckIsland();
+        if (!island.IsTucked)
+        {
+            Console.Error.WriteLine("FAIL: DynamicIslandWindow TuckIsland did not enter hidden mode");
+            return 1;
+        }
+        island.UpdateSnapshot(sampleWithWifi with
+        {
+            ActiveCall = new IslandCallItem("call-1", "Asep", "+15551234567", "Asep's iPhone", "Incoming", false, "00:00"),
+        });
+        if (island.IsTucked || island.CurrentMode != IslandDisplayMode.PhoneCall || !island.IsIncomingCallTuneRequested)
+        {
+            Console.Error.WriteLine($"FAIL: Incoming call in hidden mode must untuck into PhoneCall mode and start call tune (tucked={island.IsTucked}, mode={island.CurrentMode}, tune={island.IsIncomingCallTuneRequested})");
+            return 1;
+        }
+        island.UpdateSnapshot(sampleWithWifi with
+        {
+            ActiveCall = new IslandCallItem("call-1", "Asep", "+15551234567", "Asep's iPhone", "Active", false, "00:03"),
+        });
+        if (island.IsIncomingCallTuneRequested)
+        {
+            Console.Error.WriteLine("FAIL: Incoming call tune must stop immediately once call becomes Active");
+            return 1;
+        }
+        // Phone Silent flag must suppress incoming call tune automatically
+        island.UpdateSnapshot(sampleWithWifi with
+        {
+            ActiveCall = new IslandCallItem("call-2", "Asep", "+15551234567", "Asep's iPhone", "Incoming", false, "00:00", IsSilent: true),
+        });
+        if (island.IsIncomingCallTuneRequested)
+        {
+            Console.Error.WriteLine("FAIL: Phone-marked Silent incoming call must suppress PC call tune");
+            return 1;
+        }
+        // User PC call tune mute toggle must suppress non-silent incoming call tune and resume when re-enabled
+        island.UpdateSnapshot(sampleWithWifi with
+        {
+            Toolbox = sampleWithWifi.Toolbox! with { IncomingCallTuneEnabled = false },
+            ActiveCall = new IslandCallItem("call-3", "Asep", "+15551234567", "Asep's iPhone", "Incoming", false, "00:00", IsSilent: false),
+        });
+        if (island.IsIncomingCallTuneEnabled || island.IsIncomingCallTuneRequested)
+        {
+            Console.Error.WriteLine("FAIL: Muting PC IncomingCallTuneEnabled must suppress incoming call tune");
+            return 1;
+        }
+        island.UpdateSnapshot(sampleWithWifi with
+        {
+            Toolbox = sampleWithWifi.Toolbox! with { IncomingCallTuneEnabled = true },
+            ActiveCall = new IslandCallItem("call-3", "Asep", "+15551234567", "Asep's iPhone", "Incoming", false, "00:00", IsSilent: false),
+        });
+        if (!island.IsIncomingCallTuneEnabled || !island.IsIncomingCallTuneRequested)
+        {
+            Console.Error.WriteLine("FAIL: Re-enabling IncomingCallTuneEnabled must allow incoming call tune");
+            return 1;
+        }
+        island.UpdateSnapshot(sampleWithWifi with { ActiveCall = null });
+
+        // Verify strict App-Only Bluetooth Profile Suite UI blocks Windows-only Leaf Bass Pro and hides Dashboard until an app-approved device connects
+        island.SelectHubTab(IslandHubTab.Bluetooth);
+        island.SetModeForTest(IslandDisplayMode.Expanded);
+        island.UpdateSnapshot(sampleWithWifi with
+        {
+            Bluetooth = new IslandBluetoothSnapshot(
+                IsScanning: false,
+                StatusText: "0 approved connected · 1 unapproved Windows device blocked",
+                Devices: [],
+                StrictProfileOnly: true,
+                ApprovedProfiles:
+                [
+                    new IslandBluetoothApprovedProfileItem(
+                        "addr:78A7C7A2A5B0", "Asep's iPhone", "Phone", 0x78A7C7A2A5B0UL,
+                        IsConnected: false, BatteryPercent: null, IsCharging: false,
+                        AutoConnect: true, AllowCalls: true, AllowMessagesAndContacts: true, AllowNotifications: true, AllowMediaAndBattery: true),
+                ],
+                BlockedDevices:
+                [
+                    new IslandBluetoothBlockedItem("win-audio-1", "Leaf Bass Pro", "Audio", 0x112233445566UL, false, "Connected in Windows · Not approved in app"),
+                ]),
+        });
+        island.UpdateLayout();
+        if (island.IsBtDashboardVisible || island.BtBlockedCardCount != 1 || island.BtApprovedProfileCount != 1)
+        {
+            Console.Error.WriteLine($"FAIL: Strict app Bluetooth profile UI mismatch (dash={island.IsBtDashboardVisible}, blocked={island.BtBlockedCardCount}, approved={island.BtApprovedProfileCount})");
+            return 1;
+        }
+
+        // Verify System Bluetooth Off shows RadioOffCard & Relaxed Island "Bluetooth : OFF" + "Turn On" control,
+        // and toggling App Bluetooth Switch Off hides Scan & all info until switched On.
+        island.UpdateSnapshot(sampleWithWifi with
+        {
+            Bluetooth = new IslandBluetoothSnapshot(
+                IsScanning: false,
+                StatusText: "System Bluetooth is Off",
+                Devices: [],
+                BluetoothEnabled: true,
+                SystemRadioOn: false),
+        });
+        island.UpdateLayout();
+        if (!island.IsBtScanVisible || !island.IsBtRadioOffCardVisible || island.BtBlockedCardCount != 0)
+        {
+            Console.Error.WriteLine($"FAIL: System Bluetooth Off UI mismatch (scan={island.IsBtScanVisible}, radioOffCard={island.IsBtRadioOffCardVisible}, blocked={island.BtBlockedCardCount})");
+            return 1;
+        }
+        island.ShowBluetoothSystemOffNotice();
+        island.SetModeForTest(IslandDisplayMode.Compact);
+        if (!island.IsCompactTitleVisible || island.CompactTitleLabel != "Bluetooth : OFF" ||
+            !island.IsCompactRetryVisible || island.CompactActionLabel != "Turn On")
+        {
+            Console.Error.WriteLine($"FAIL: Relaxed island Bluetooth Off Turn-On notice mismatch (title='{island.CompactTitleLabel}', retry={island.IsCompactRetryVisible}, action='{island.CompactActionLabel}')");
+            return 1;
+        }
+        island.SelectHubTab(IslandHubTab.Bluetooth);
+        island.SetModeForTest(IslandDisplayMode.Expanded);
+        island.UpdateSnapshot(sampleWithWifi with
+        {
+            Bluetooth = new IslandBluetoothSnapshot(
+                IsScanning: false,
+                StatusText: "Bluetooth is Off",
+                Devices: [],
+                BluetoothEnabled: false,
+                SystemRadioOn: true),
+        });
+        island.UpdateLayout();
+        if (island.IsBtScanVisible || !island.IsBtOffPlaceholderVisible || island.IsBtDashboardVisible)
+        {
+            Console.Error.WriteLine($"FAIL: App Bluetooth Off switch must hide Scan & all info (scan={island.IsBtScanVisible}, offCard={island.IsBtOffPlaceholderVisible}, dash={island.IsBtDashboardVisible})");
+            return 1;
+        }
+
+        // Verify missed call badge clears when viewing Recents & ringtone tooltip is concise 1 word
+        island.SelectHubTab(IslandHubTab.Drop);
+        island.SetModeForTest(IslandDisplayMode.Compact);
+        island.UpdateSnapshot(sampleWithWifi with
+        {
+            ActiveMedia = null,
+            ChromecastActiveDevice = "",
+            AirPlayActiveDevice = "",
+            ContactsOnlyCount = 0,
+            Toolbox = sampleWithWifi.Toolbox! with { IncomingCallTuneEnabled = true },
+            Bluetooth = new IslandBluetoothSnapshot(
+                IsScanning: false,
+                StatusText: "Ready",
+                Devices: [],
+                UnreadMissedCalls: 2),
+        });
+        island.ExpireCompactServiceBannerForTest();
+        island.SetModeForTest(IslandDisplayMode.Compact);
+        if (island.CompactMissedCallCount != 2 || island.BtCallTuneTooltip != "Ring")
+        {
+            Console.Error.WriteLine($"FAIL: Expected compact missed=2 and 'Ring' tooltip (missed={island.CompactMissedCallCount}, tip='{island.BtCallTuneTooltip}')");
+            return 1;
+        }
+        island.SelectHubTab(IslandHubTab.Bluetooth);
+        island.SetModeForTest(IslandDisplayMode.Expanded);
+        island.UpdateSnapshot(sampleWithWifi with
+        {
+            Toolbox = sampleWithWifi.Toolbox! with { IncomingCallTuneEnabled = false },
+            Bluetooth = new IslandBluetoothSnapshot(
+                IsScanning: false,
+                StatusText: "Ready",
+                Devices: [],
+                UnreadMissedCalls: 2),
+        });
+        if (island.CompactMissedCallCount != 0 || island.IsExpandedMissedBadgeVisible || island.BtCallTuneTooltip != "Silent")
+        {
+            Console.Error.WriteLine($"FAIL: Expanded Recents must hide missed badge and Silent tooltip must be single word (compact={island.CompactMissedCallCount}, badge={island.IsExpandedMissedBadgeVisible}, tip='{island.BtCallTuneTooltip}')");
+            return 1;
+        }
+
         if (island.CurrentShapeGeometry is null)
         {
             Console.Error.WriteLine("FAIL: DynamicIslandWindow did not produce notch geometry");
@@ -3158,7 +3829,8 @@ public partial class App : Application
                 p.Id, p.Name, p.Version, p.Author, p.Description, p.Category, p.Brands,
                 p.IsBuiltIn, p.Enabled, p.State.ToString(), p.Error, p.PeerCount)).ToList(),
             PluginsFolder: Plugins.UserPluginsDir,
-            RepairStatusText: _repairStatusText);
+            RepairStatusText: _repairStatusText,
+            IncomingCallTuneEnabled: Settings.IncomingCallTuneEnabled);
 
         bool airdropHoldingCard = !IsQuickShareMode && Settings.AirDropEnabled &&
                                   (RadioOn || string.Equals(RadioState, "starting", StringComparison.OrdinalIgnoreCase));
@@ -3185,8 +3857,51 @@ public partial class App : Application
                 curCall.Muted,
                 (DateTimeOffset.UtcNow - curCall.StartedAtUtc) is { TotalSeconds: >= 0 } elapsed
                     ? $"{(int)elapsed.TotalMinutes:00}:{elapsed.Seconds:00}"
-                    : "00:00")
+                    : "00:00",
+                curCall.IsSilent)
             : null;
+        bool btFeatureOn = Settings.BluetoothEnabled;
+        bool btRadioOn = BluetoothHub.IsSystemRadioOn;
+        var btPart = btFeatureOn && btRadioOn
+            ? GetApprovedPartition()
+            : new BluetoothPartitionResult([], []);
+        var startupTarget = btFeatureOn ? BluetoothAccessProfile.SelectStartupTarget(Settings) : null;
+        var approvedProfileItems = Settings.ApprovedBluetoothDevices.Select(p =>
+        {
+            var liveDev = btPart.Permitted.FirstOrDefault(d =>
+                BluetoothAccessProfile.Matches(p, d.Name, d.BluetoothAddress, d.Id));
+            return new IslandBluetoothApprovedProfileItem(
+                BluetoothAccessProfile.GetProfileKey(p),
+                p.Name,
+                p.Kind,
+                p.BluetoothAddress,
+                liveDev is not null,
+                liveDev?.BatteryPercent,
+                liveDev?.IsCharging ?? false,
+                p.AutoConnect,
+                p.AllowCalls,
+                p.AllowMessagesAndContacts,
+                p.AllowNotifications,
+                p.AllowMediaAndBattery);
+        }).ToList();
+        var blockedItems = btPart.Denied.Select(d => new IslandBluetoothBlockedItem(
+            d.Id,
+            d.Name,
+            d.Kind,
+            d.BluetoothAddress,
+            d.Transport.Contains("LE", StringComparison.OrdinalIgnoreCase),
+            "Connected in Windows · Not approved in app")).ToList();
+        var btStatusSummary = !btFeatureOn
+            ? "Bluetooth is Off"
+            : !btRadioOn
+                ? "System Bluetooth is Off"
+                : btPart.Permitted.Count > 0
+                    ? $"{btPart.Permitted.Count} app-approved device{(btPart.Permitted.Count == 1 ? "" : "s")} connected" +
+                      (blockedItems.Count > 0 ? $" · {blockedItems.Count} Windows blocked" : "")
+                    : (blockedItems.Count > 0
+                        ? $"0 approved connected · {blockedItems.Count} unapproved Windows device{(blockedItems.Count == 1 ? "" : "s")} blocked"
+                        : BluetoothHub.StatusText);
+
         return new IslandStatusSnapshot(
             Settings.DeviceName,
             IsAirDropHardwareSupported,
@@ -3217,25 +3932,43 @@ public partial class App : Application
             AirDropEnabled: Settings.AirDropEnabled,
             HasInternet: hasInternet,
             ShowWifiInternetNotice: showWifiInternetNotice,
-            ActiveCall: activeCall,
+            ActiveCall: btFeatureOn && btRadioOn ? activeCall : null,
             Bluetooth: new IslandBluetoothSnapshot(
-                BluetoothHub.IsScanning,
-                BluetoothHub.StatusText,
-                BluetoothHub.Devices.Select(d => new IslandBluetoothDeviceItem(
-                    d.Id, d.Name, d.Kind, d.SupportsCalls, d.Connected, d.BatteryPercent,
-                    d.Address, d.Model, d.Manufacturer, d.Transport, d.IsCharging, d.ChargeDelta)).ToList(),
-                BluetoothHub.NearbyDevices.Select(n => new IslandBluetoothNearbyItem(
-                    n.Id, n.Name, n.Kind, n.SignalDbm, n.IsPaired, n.BluetoothAddress, n.IsBle)).ToList(),
+                btFeatureOn && btRadioOn && BluetoothHub.IsScanning,
+                btStatusSummary,
+                btPart.Permitted.Select(d => new IslandBluetoothDeviceItem(
+                    d.Id, d.Name, d.Kind, d.SupportsCalls, d.Connected,
+                    _startupBatteryReleased ? d.BatteryPercent : null,
+                    d.Address, d.Model, d.Manufacturer, d.Transport,
+                    _startupBatteryReleased && d.IsCharging,
+                    _startupBatteryReleased ? d.ChargeDelta : 0,
+                    _startupBatteryReleased && d.BatteryPercent is null && d.IsBatteryPending)).ToList(),
+                btFeatureOn && btRadioOn
+                    ? BluetoothHub.NearbyDevices
+                        .Where(n => !btPart.Permitted.Any(p =>
+                            string.Equals(BluetoothAccessProfile.NormalizeKey(p.Name), BluetoothAccessProfile.NormalizeKey(n.Name), StringComparison.Ordinal)))
+                        .OrderByDescending(n => string.Equals(n.Kind, "Phone", StringComparison.OrdinalIgnoreCase))
+                        .Select(n => new IslandBluetoothNearbyItem(
+                            n.Id, n.Name, n.Kind, n.SignalDbm, n.IsPaired, n.BluetoothAddress, n.IsBle)).ToList()
+                    : [],
                 BluetoothContacts.Contacts.Select(c => new IslandBluetoothContactItem(
                     c.Name, c.Phone, c.Source)).ToList(),
                 BluetoothContacts.StatusText,
                 BluetoothContacts.SyncFailed,
                 _btNotifications.Take(4).ToList(),
-                BluetoothMessages.Messages.Select(m => new IslandBluetoothMessageItem(
-                    m.Id, m.Sender, m.Recipient, m.Body, m.IsOutgoing, m.SourceApp, m.TimestampText, m.IsUnread)).ToList(),
+                BluetoothMessages.Messages.Select(m =>
+                {
+                    var resolvedSender = m.IsOutgoing ? m.Sender : BluetoothContacts.ResolveContactName(m.Sender);
+                    var resolvedRecipient = BluetoothContacts.ResolveContactName(m.Recipient);
+                    return new IslandBluetoothMessageItem(
+                        m.Id,
+                        string.IsNullOrWhiteSpace(resolvedSender) ? m.Sender : resolvedSender,
+                        string.IsNullOrWhiteSpace(resolvedRecipient) ? m.Recipient : resolvedRecipient,
+                        m.Body, m.IsOutgoing, m.SourceApp, m.TimestampText, m.IsUnread);
+                }).ToList(),
                 BluetoothMessages.StatusText,
                 BluetoothMessages.PermissionNeeded,
-                BluetoothPairing.State is { Stage: not BtPairingStage.Idle } ps
+                btFeatureOn && btRadioOn && BluetoothPairing.State is { Stage: not BtPairingStage.Idle } ps
                     ? new IslandBluetoothPairingState(
                         IsVisible: true,
                         ps.Stage.ToString(),
@@ -3249,11 +3982,20 @@ public partial class App : Application
                 BluetoothContacts.RecentCalls.Select(r => new IslandBluetoothRecentCallItem(
                     r.Name, r.Phone, r.CallType, r.TimestampText)).ToList(),
                 BluetoothContacts.RecentsStatusText,
-                Volatile.Read(ref _contactsSyncDepth) > 0,
-                Volatile.Read(ref _recentsSyncDepth) > 0,
-                Volatile.Read(ref _messagesSyncDepth) > 0,
-                BluetoothMessages.UnreadCount,
-                _unackedMissedUids.Count + _unackedMissedExtra));
+                btFeatureOn && btRadioOn && Volatile.Read(ref _contactsSyncDepth) > 0,
+                btFeatureOn && btRadioOn && Volatile.Read(ref _recentsSyncDepth) > 0,
+                btFeatureOn && btRadioOn && Volatile.Read(ref _messagesSyncDepth) > 0,
+                btFeatureOn && btRadioOn ? BluetoothMessages.UnreadCount : 0,
+                btFeatureOn && btRadioOn ? (_unackedMissedUids.Count + _unackedMissedExtra) : 0,
+                startupTarget?.Name ?? "",
+                btFeatureOn && btRadioOn && _btAutoConnecting,
+                Settings.BluetoothAutoConnect,
+                startupTarget is not null && btRadioOn,
+                Settings.StrictAppBluetoothProfileOnly,
+                approvedProfileItems,
+                blockedItems,
+                btFeatureOn,
+                btRadioOn));
     }
 
     IslandMediaInfo? ResolveIslandMediaInfo()
@@ -3666,22 +4408,24 @@ public partial class App : Application
         TogglePhoneCallMute = () => BluetoothCalls.ToggleMute(Plugins),
         DialPhoneCall = num =>
         {
-            var phone = BluetoothHub.Devices.FirstOrDefault(d => d.Connected && d.Kind == "Phone" && d.BluetoothAddress != 0)
-                ?? BluetoothHub.Devices.FirstOrDefault(d => d.Connected && d.Kind == "Phone");
-            var clean = BluetoothCallService.SanitizePhoneNumber(num);
-            var matchedContact = BluetoothContacts.Contacts.FirstOrDefault(c =>
-                string.Equals(BluetoothCallService.SanitizePhoneNumber(c.Phone), clean, StringComparison.Ordinal) ||
-                string.Equals(c.Name.Trim(), num.Trim(), StringComparison.OrdinalIgnoreCase));
+            var phone = GetPermittedPhone(GetApprovedPartition().Permitted, requireCalls: true);
+            if (phone is null)
+            {
+                _dynamicIsland?.ShowBluetoothConnectionNotice("Approve a phone with Calls permission in AiroNotch", connected: false);
+                SyncDynamicIsland();
+                return;
+            }
+            var matchedContact = BluetoothContacts.FindContact(num);
             var targetNum = matchedContact?.Phone ?? num;
-            if (BluetoothCalls.Dial(targetNum, Plugins, phone?.Name, phone?.BluetoothAddress ?? 0, matchedContact?.Name))
+            if (BluetoothCalls.Dial(targetNum, Plugins, phone.Name, phone.BluetoothAddress, matchedContact?.Name))
             {
                 BluetoothContacts.RecordCallEntry(targetNum, matchedContact?.Name, "Outgoing");
             }
             else
             {
                 _dynamicIsland?.ShowBluetoothConnectionNotice(BluetoothCalls.LastDialStatus, connected: false);
+                SyncDynamicIsland();
             }
-            SyncDynamicIsland();
         },
         ScanBluetooth = () => _ = BluetoothHub.ScanAsync(includeNearbyBleSweep: true),
         StopBluetoothDiscovery = () =>
@@ -3725,11 +4469,126 @@ public partial class App : Application
         },
         AcknowledgeMissedCalls = () =>
         {
+            foreach (var u in _unackedMissedUids)
+                _ackedMissedUids.Add(u);
             _unackedMissedUids.Clear();
             _unackedMissedExtra = 0;
+            _missedBaselinePrimed = true;
+            foreach (var r in BluetoothContacts.RecentCalls.Where(r => string.Equals(r.CallType, "Missed", StringComparison.OrdinalIgnoreCase)))
+                _seenMissedKeys.Add($"{r.Phone}:{r.RawTimestamp}");
             SyncDynamicIsland();
         },
         RepairBluetooth = () => _ = RepairBluetoothAsync(),
+        RetryBluetoothConnect = () => _ = TryAutoConnectPreviousBluetoothAsync(isRetry: true),
+        ToggleBluetoothAutoConnect = enabled =>
+        {
+            Settings.BluetoothAutoConnect = enabled;
+            SettingsStore.Save(Settings);
+            SyncDynamicIsland();
+        },
+        ToggleStrictBluetoothProfile = enabled =>
+        {
+            Settings.StrictAppBluetoothProfileOnly = enabled;
+            SettingsStore.Save(Settings);
+            AppleAncs.Restart();
+            var part = GetApprovedPartition();
+            var phone = GetPermittedPhone(part.Permitted, requireCalls: true);
+            if (phone is null)
+            {
+                BluetoothCalls.ClearCall();
+                BluetoothCalls.SetActivePhoneAddress(0);
+            }
+            else
+            {
+                BluetoothCalls.SetActivePhoneAddress(phone.BluetoothAddress);
+            }
+            _ = BluetoothMedia.RefreshAudioSinkAvailabilityAsync(GetMediaPermittedDevices(part.Permitted));
+            SyncDynamicIsland();
+        },
+        SetBluetoothProfilePermission = (profileKey, permName, value) =>
+        {
+            if (BluetoothAccessProfile.SetPermission(Settings.ApprovedBluetoothDevices, profileKey, permName, value))
+            {
+                SettingsStore.Save(Settings);
+                var part = GetApprovedPartition();
+                if (permName == "calls" && !value)
+                {
+                    BluetoothCalls.ClearCall();
+                    BluetoothCalls.SetActivePhoneAddress(GetPermittedPhone(part.Permitted, requireCalls: true)?.BluetoothAddress ?? 0);
+                }
+                if (permName == "media")
+                    _ = BluetoothMedia.RefreshAudioSinkAvailabilityAsync(GetMediaPermittedDevices(part.Permitted));
+                SyncDynamicIsland();
+            }
+        },
+        RemoveApprovedBluetoothDevice = profileKey =>
+        {
+            var removed = BluetoothAccessProfile.Remove(Settings.ApprovedBluetoothDevices, profileKey);
+            if (removed is not null)
+            {
+                if (removed.BluetoothAddress != 0)
+                    _autoSyncedPhones.Remove(removed.BluetoothAddress);
+                if (Settings.LastBluetoothAddress == removed.BluetoothAddress ||
+                    string.Equals(BluetoothAccessProfile.NormalizeKey(Settings.LastBluetoothName), BluetoothAccessProfile.NormalizeKey(removed.Name), StringComparison.Ordinal))
+                {
+                    Settings.LastBluetoothAddress = 0;
+                    Settings.LastBluetoothName = "";
+                    Settings.LastBluetoothId = "";
+                }
+                SettingsStore.Save(Settings);
+                AppleAncs.Restart();
+                var part = GetApprovedPartition();
+                if (GetPermittedPhone(part.Permitted) is null)
+                {
+                    BluetoothContacts.ClearRecentCalls();
+                    BluetoothCalls.ClearCall();
+                    BluetoothCalls.SetActivePhoneAddress(0);
+                    _btNotifications.Clear();
+                    _unackedMissedUids.Clear();
+                    _unackedMissedExtra = 0;
+                    _missedBaselinePrimed = false;
+                }
+                _ = BluetoothMedia.RefreshAudioSinkAvailabilityAsync(GetMediaPermittedDevices(part.Permitted));
+                _dynamicIsland?.ShowBluetoothConnectionNotice($"{removed.Name} removed from app profile", connected: false);
+                SyncDynamicIsland();
+            }
+        },
+        ConnectApprovedBluetoothDevice = profileKey => _ = TryAutoConnectPreviousBluetoothAsync(isRetry: true, specificProfileKey: profileKey),
+        ApproveBlockedBluetoothDevice = item =>
+        {
+            BluetoothPairing.BeginRequest(new BtPairingTarget(
+                item.Id, item.Name, item.Kind, item.BluetoothAddress, IsPaired: true, IsBle: item.IsBle));
+            SyncDynamicIsland();
+        },
+        ToggleBluetoothEnabled = enabled =>
+        {
+            Settings.BluetoothEnabled = enabled;
+            SettingsStore.Save(Settings);
+            if (enabled)
+            {
+                AppleAncs.Resume();
+                AppleAncs.Start();
+                BluetoothHub.StartMonitoring();
+                _ = BluetoothHub.ScanAsync(includeNearbyBleSweep: false);
+            }
+            else
+            {
+                _btAutoConnecting = false;
+                BluetoothHub.StopLiveDiscovery();
+                BluetoothHub.StopMonitoring();
+                AppleAncs.Pause();
+                BluetoothCalls.ClearCall();
+                BluetoothCalls.SetActivePhoneAddress(0);
+                BluetoothContacts.ClearRecentCalls();
+                _unackedMissedUids.Clear();
+                _unackedMissedExtra = 0;
+                _missedBaselinePrimed = false;
+                _ = BluetoothMedia.RefreshAudioSinkAvailabilityAsync([]);
+                BluetoothHub.ClearStateForDisabled();
+            }
+            SyncDynamicIsland();
+        },
+        TurnOnSystemBluetooth = () => _ = TurnOnSystemBluetoothAsync(),
         RepairWifi = () => _ = RepairWifiAsync(),
         FullRepair = () => _ = FullRepairAsync(),
         CopyStringToPc = text =>
@@ -3789,6 +4648,16 @@ public partial class App : Application
         {
             Settings.AutoRepairOnNetworkSwitch = enabled;
             SettingsStore.Save(Settings);
+            SyncDynamicIsland();
+        },
+        ToggleIncomingCallTune = enabled =>
+        {
+            Settings.IncomingCallTuneEnabled = enabled;
+            SettingsStore.Save(Settings);
+            if (!enabled)
+                AirDropSoundPlayer.StopIncomingCallTune();
+            else if (BluetoothCalls.CurrentCall is { State: PluginCallState.Incoming, IsSilent: false })
+                AirDropSoundPlayer.StartIncomingCallTune();
             SyncDynamicIsland();
         },
     };

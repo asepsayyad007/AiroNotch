@@ -118,7 +118,13 @@ public sealed class BluetoothMessagesStore
         if (changed) Changed?.Invoke();
     }
 
-    public async Task<(bool Ok, string Message)> SyncInboxAsync(ulong btAddr, CancellationToken ct = default)
+    public Task<(bool Ok, string Message)> SyncInboxAsync(ulong btAddr, CancellationToken ct = default)
+        => SyncInboxAsync(btAddr, null, ct);
+
+    public async Task<(bool Ok, string Message)> SyncInboxAsync(
+        ulong btAddr,
+        IReadOnlyList<BluetoothContactItem>? knownContacts,
+        CancellationToken ct = default)
     {
         if (btAddr == 0) return (false, "Connect a phone over Bluetooth to sync messages");
         try
@@ -135,7 +141,7 @@ public sealed class BluetoothMessagesStore
                 return (false, _status);
             }
 
-            var parsed = ParseMapListingXml(xml);
+            var parsed = ParseMapListingXml(xml, knownContacts);
             lock (_gate)
             {
                 _permissionNeeded = false;
@@ -144,9 +150,25 @@ public sealed class BluetoothMessagesStore
                     var item = _acknowledgedIds.Contains(m.Id) ? m with { IsUnread = false } : m;
                     int idx = _messages.FindIndex(x => x.Id == item.Id);
                     if (idx < 0)
+                    {
                         _messages.Add(item);
-                    else if (_messages[idx].IsUnread != item.IsUnread && !_acknowledgedIds.Contains(item.Id))
-                        _messages[idx] = _messages[idx] with { IsUnread = item.IsUnread };
+                    }
+                    else
+                    {
+                        var cur = _messages[idx];
+                        bool nextUnread = _acknowledgedIds.Contains(item.Id) ? cur.IsUnread : item.IsUnread;
+                        if (cur.IsUnread != nextUnread ||
+                            !string.Equals(cur.Sender, item.Sender, StringComparison.Ordinal) ||
+                            !string.Equals(cur.Recipient, item.Recipient, StringComparison.Ordinal))
+                        {
+                            _messages[idx] = cur with
+                            {
+                                Sender = item.Sender,
+                                Recipient = item.Recipient,
+                                IsUnread = nextUnread,
+                            };
+                        }
+                    }
                 }
                 if (_messages.Count > 30) _messages.RemoveRange(30, _messages.Count - 30);
                 var unread = _messages.Count(m => m.IsUnread && !m.IsOutgoing);
@@ -238,7 +260,7 @@ public sealed class BluetoothMessagesStore
             "END:BMSG\r\n";
     }
 
-    public static List<BluetoothMessageItem> ParseMapListingXml(string xml)
+    public static List<BluetoothMessageItem> ParseMapListingXml(string xml, IReadOnlyList<BluetoothContactItem>? knownContacts = null)
     {
         var list = new List<BluetoothMessageItem>();
         try
@@ -248,8 +270,28 @@ public sealed class BluetoothMessagesStore
             {
                 var handle = (string?)el.Attribute("handle") ?? Guid.NewGuid().ToString("N")[..8];
                 var subject = (string?)el.Attribute("subject") ?? "";
-                var sender = (string?)el.Attribute("sender_name") ?? (string?)el.Attribute("sender_addressing") ?? "Phone";
-                var recipient = (string?)el.Attribute("recipient_addressing") ?? "";
+                var rawName = NormalizeMapAddressing((string?)el.Attribute("sender_name"));
+                var rawAddr = NormalizeMapAddressing((string?)el.Attribute("sender_addressing"));
+                var rawSender = !string.IsNullOrEmpty(rawName) ? rawName
+                    : !string.IsNullOrEmpty(rawAddr) ? rawAddr
+                    : "Phone";
+                var sender = knownContacts is { Count: > 0 }
+                    ? BluetoothContactsStore.ResolveContactName(knownContacts, rawSender)
+                    : rawSender;
+                // If MAP gave a numeric sender_name or generic "Phone" while sender_addressing resolves to a saved contact, prefer the contact name.
+                if (knownContacts is { Count: > 0 } && !string.IsNullOrEmpty(rawAddr) &&
+                    (string.Equals(sender, rawName, StringComparison.Ordinal) &&
+                     string.Equals(rawName, "Phone", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var fromAddr = BluetoothContactsStore.ResolveContactName(knownContacts, rawAddr);
+                    if (!string.IsNullOrWhiteSpace(fromAddr))
+                        sender = fromAddr;
+                }
+
+                var rawRecipient = NormalizeMapAddressing((string?)el.Attribute("recipient_addressing"));
+                var recipient = knownContacts is { Count: > 0 } && !string.IsNullOrEmpty(rawRecipient)
+                    ? BluetoothContactsStore.ResolveContactName(knownContacts, rawRecipient)
+                    : rawRecipient;
                 var dt = (string?)el.Attribute("datetime") ?? "";
                 var ts = dt.Length >= 15 ? $"{dt[9..11]}:{dt[11..13]}" : DateTime.Now.ToString("t");
                 var readAttr = ((string?)el.Attribute("read") ?? "").Trim();
@@ -267,6 +309,14 @@ public sealed class BluetoothMessagesStore
         }
         catch { }
         return list;
+    }
+
+    static string NormalizeMapAddressing(string? raw)
+    {
+        var clean = BluetoothContactsStore.StripDirectionalControls(raw);
+        if (clean.StartsWith("tel:", StringComparison.OrdinalIgnoreCase))
+            clean = clean[4..].Trim();
+        return clean;
     }
 
     static async Task<StreamSocket?> ConnectMapAsync(ulong btAddr, CancellationToken ct)

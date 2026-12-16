@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -144,9 +145,11 @@ Check(ActiveMediaDetector.CleanWindowTitle("Midnight City - Google Chrome", "Chr
 
 var recvWav = AirDropSoundPlayer.GetReceivedWavBytes().ToArray();
 var askWav = AirDropSoundPlayer.GetIncomingOfferWavBytes().ToArray();
+var callTuneWav = AirDropSoundPlayer.GetIncomingCallTuneWavBytes().ToArray();
 Check(recvWav.Length > 44000 && recvWav[0] == (byte)'R' && recvWav[1] == (byte)'I' && recvWav[8] == (byte)'W' &&
-      askWav.Length > 20000 && askWav[0] == (byte)'R' && askWav[8] == (byte)'W',
-    "AirDropSoundPlayer synthesizes valid 44.1kHz PCM WAV buffers for AirDrop received & ask tones");
+      askWav.Length > 20000 && askWav[0] == (byte)'R' && askWav[8] == (byte)'W' &&
+      callTuneWav.Length > 100000 && callTuneWav[0] == (byte)'R' && callTuneWav[1] == (byte)'I' && callTuneWav[8] == (byte)'W',
+    "AirDropSoundPlayer synthesizes valid 44.1kHz PCM WAV buffers for AirDrop & incoming call tune");
 
 var privRead = PrivacySensorMonitor.Read();
 Check(privRead is not null &&
@@ -184,10 +187,101 @@ using (var cast = new ChromecastEngine())
     cast.Apply(sCast);
     Check(cast.IsRunning, $"ChromecastEngine starts when Chromecast enabled & AirDrop off (err={castErr})");
     var eurekaUrl = $"http://127.0.0.1:{cast.HttpPort}/setup/eureka_info";
-    using var hc = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(4) };
+    using var hc = new HttpClient(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true },
+    }) { Timeout = TimeSpan.FromSeconds(5) };
     var eurekaJson = await hc.GetStringAsync(eurekaUrl);
-    Check(eurekaJson.Contains("AiroCastTestPC"),
-        "ChromecastEngine serves eureka_info over LAN HTTP");
+    Check(eurekaJson.Contains("AiroCastTestPC") && eurekaJson.Contains("has_update"),
+        "ChromecastEngine serves enriched eureka_info over LAN HTTP");
+
+    using (var iconResp = await hc.GetAsync($"http://127.0.0.1:{cast.HttpPort}/setup/icon.png"))
+        Check(iconResp.IsSuccessStatusCode && iconResp.Content.Headers.ContentType?.MediaType == "image/png",
+            "ChromecastEngine serves /setup/icon.png");
+
+    // Verify HTTPS companion portal & CastV2 media upload + HTTP Range 206 + /cast/frame/latest
+    var httpsSender = await hc.GetStringAsync($"https://127.0.0.1:{cast.HttpsPort}/cast?sender=1");
+    Check(httpsSender.Contains("Cast to AiroCastTestPC"),
+        "ChromecastEngine serves HTTPS companion sender portal for Android Chrome");
+
+    using (var upResp = await hc.PostAsync($"http://127.0.0.1:{cast.HttpPort}/cast/upload?name=clip.mp4&type=video%2Fmp4",
+        new ByteArrayContent("0123456789ABCDEF"u8.ToArray())))
+        Check(upResp.IsSuccessStatusCode, "ChromecastEngine accepts uploaded media");
+
+    using (var rangeReq = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{cast.HttpPort}/cast/media/current"))
+    {
+        rangeReq.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(4, 9);
+        using var rangeResp = await hc.SendAsync(rangeReq);
+        var partial = await rangeResp.Content.ReadAsStringAsync();
+        Check(rangeResp.StatusCode == HttpStatusCode.PartialContent && partial == "456789",
+            "ChromecastEngine serves HTTP 206 Partial Content for media seeking");
+    }
+
+    using (var frResp = await hc.PostAsync($"http://127.0.0.1:{cast.HttpPort}/cast/frame",
+        new ByteArrayContent([0xFF, 0xD8, 0xFF, 0xE0]) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg") } }))
+        Check(frResp.IsSuccessStatusCode, "ChromecastEngine accepts binary JPEG mirror frame");
+    var latestBytes = await hc.GetByteArrayAsync($"http://127.0.0.1:{cast.HttpPort}/cast/frame/latest");
+    Check(latestBytes.Length == 4 && latestBytes[0] == 0xFF && latestBytes[1] == 0xD8,
+        "ChromecastEngine serves raw binary frame on /cast/frame/latest");
+
+    // Verify CastV2 TLS lifecycle: LAUNCH -> GET_STATUS (empty when IDLE) -> QUEUE_LOAD (contentUrl) -> STOP
+    using (var tlsTcp = new TcpClient())
+    {
+        await tlsTcp.ConnectAsync(IPAddress.Loopback, cast.TlsPort);
+        using var ssl = new SslStream(tlsTcp.GetStream(), false, (_, _, _, _) => true);
+        await ssl.AuthenticateAsClientAsync("localhost");
+        var ctCast = CancellationToken.None;
+        await ChromecastEngine.WriteCastFrameAsync(ssl, new ChromecastEngine.CastProtoMsg
+        {
+            SourceId = "sender-0",
+            DestinationId = "receiver-0",
+            Namespace = "urn:x-cast:com.google.cast.receiver",
+            PayloadUtf8 = """{"type":"LAUNCH","requestId":1,"appId":"CC1AD845"}""",
+        }, ctCast);
+        var launchReply = await ChromecastEngine.ReadCastFrameAsync(ssl, ctCast);
+        Check(launchReply is not null && launchReply.PayloadUtf8.Contains("transport-cast-1"),
+            "CastV2 LAUNCH returns receiver status with transportId");
+
+        await ChromecastEngine.WriteCastFrameAsync(ssl, new ChromecastEngine.CastProtoMsg
+        {
+            SourceId = "sender-0",
+            DestinationId = "transport-cast-1",
+            Namespace = "urn:x-cast:com.google.cast.media",
+            PayloadUtf8 = """{"type":"GET_STATUS","requestId":2}""",
+        }, ctCast);
+        var idleMedia = await ChromecastEngine.ReadCastFrameAsync(ssl, ctCast);
+        var idleNode = JsonNode.Parse(idleMedia!.PayloadUtf8)?.AsObject();
+        Check((idleNode?["status"] as JsonArray)?.Count == 0,
+            "CastV2 GET_STATUS returns empty status array when IDLE before LOAD");
+
+        await ChromecastEngine.WriteCastFrameAsync(ssl, new ChromecastEngine.CastProtoMsg
+        {
+            SourceId = "sender-0",
+            DestinationId = "transport-cast-1",
+            Namespace = "urn:x-cast:com.google.cast.media",
+            PayloadUtf8 = """{"type":"QUEUE_LOAD","requestId":3,"items":[{"media":{"contentId":"vid1","contentUrl":"http://127.0.0.1/stream.mp4","contentType":"video/mp4","metadata":{"title":"Clip1"}}}]}""",
+        }, ctCast);
+        var loadMedia = await ChromecastEngine.ReadCastFrameAsync(ssl, ctCast);
+        Check(loadMedia is not null && loadMedia.PayloadUtf8.Contains("http://127.0.0.1/stream.mp4") && loadMedia.PayloadUtf8.Contains("PLAYING"),
+            "CastV2 QUEUE_LOAD resolves contentUrl and starts PLAYING");
+
+        await ChromecastEngine.WriteCastFrameAsync(ssl, new ChromecastEngine.CastProtoMsg
+        {
+            SourceId = "sender-0",
+            DestinationId = "transport-cast-1",
+            Namespace = "urn:x-cast:com.google.cast.media",
+            PayloadUtf8 = """{"type":"STOP","requestId":4}""",
+        }, ctCast);
+        var stopMedia = await ChromecastEngine.ReadCastFrameAsync(ssl, ctCast);
+        var stopNode = JsonNode.Parse(stopMedia!.PayloadUtf8)?.AsObject();
+        Check((stopNode?["status"] as JsonArray)?.Count == 0 && cast.IsRunning,
+            "CastV2 media STOP clears media status cleanly without killing session");
+    }
+
+    var ifacePkt = cast.BuildMdnsAnnouncePacket(IPAddress.Parse("10.20.30.40"));
+    Check(ifacePkt.AsSpan().IndexOf(new byte[] { 10, 20, 30, 40 }) >= 0,
+        "ChromecastEngine mDNS announcement binds A record to target interface IPv4");
 
     sCast.ActiveNearbyService = "airdrop";
     sCast.AirDropEnabled = true;
@@ -240,9 +334,12 @@ peers.Remove(qsPeer);
 using (var qs = new QuickShareEngine())
 {
     var qsReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var qsBtReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     qs.Event += (_, obj) =>
     {
-        if ((string?)obj["event"] == "ready") qsReady.TrySetResult(true);
+        var ev = (string?)obj["event"];
+        if (ev == "ready") qsReady.TrySetResult(true);
+        else if (ev == "bt_ready") qsBtReady.TrySetResult(true);
     };
     await qs.StartAsync(new AppSettings
     {
@@ -254,8 +351,12 @@ using (var qs = new QuickShareEngine())
     qs.Look(true);
     qs.Rescan();
     var readyOk = await qsReady.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    var btReadyOk = await qsBtReady.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    qs.SetBluetoothPausedForPairing(true);
+    qs.SetBluetoothPausedForPairing(false);
+    Check(qs.IsBluetoothConfigured, "QuickShareEngine preserves BT RFCOMM/GATT port across pairing pause/resume");
     var stoppedOk = await qs.StopAsync();
-    Check(readyOk && stoppedOk, "QuickShareEngine starts airoshareplay-quickshare.exe, emits ready, accepts look/rescan & stops");
+    Check(readyOk && btReadyOk && stoppedOk, "QuickShareEngine starts airoshareplay-quickshare.exe, emits ready/bt_ready, accepts look/rescan & stops");
 }
 
 using (var ap = new AirPlayEngine())
@@ -1061,11 +1162,15 @@ try
     var namedRing = details is not null ? tracker.OnDetails(details) : null;
     var activeRec = tracker.OnNotification(new AncsNotificationHeader(AncsProtocol.EventAdded, 0, AncsProtocol.CatActiveCall, 1, 99), "Asep's iPhone");
     var endRec = tracker.OnNotification(new AncsNotificationHeader(AncsProtocol.EventRemoved, 0, AncsProtocol.CatActiveCall, 0, 99), "Asep's iPhone");
+    var silentTracker = new AncsCallTracker();
+    var silentRing = silentTracker.OnNotification(new AncsNotificationHeader(AncsProtocol.EventAdded, AncsProtocol.FlagSilent, AncsProtocol.CatIncomingCall, 1, 77), "Asep's iPhone");
     Check(ringRec?.State == AiroSharePlay.Core.Plugins.PluginCallState.Incoming &&
+          !ringRec.IsSilent &&
+          silentRing?.IsSilent == true &&
           namedRing?.CallerName == "Alex" &&
           activeRec?.State == AiroSharePlay.Core.Plugins.PluginCallState.Active &&
           endRec?.State == AiroSharePlay.Core.Plugins.PluginCallState.Idle,
-        "AncsCallTracker reconstructs Ringing -> CallerName -> Active -> Ended lifecycle");
+        "AncsCallTracker reconstructs Ringing -> CallerName -> Active -> Ended lifecycle and propagates FlagSilent");
 
     var sampleVcf = "BEGIN:VCARD\nVERSION:3.0\nFN:Asep Mobile\nTEL;TYPE=CELL:+91 98765 43210\nEND:VCARD\n";
     var vcfParsed = BluetoothContactsStore.ParseVcfContacts(sampleVcf);
@@ -1151,8 +1256,11 @@ try
     var u2 = BluetoothHfpClient.ParseCievCallUpdate($"+CIEV: {callIdx},1", callIdx, setupIdx, ref hfpSaw);
     var u3 = BluetoothHfpClient.ParseCievCallUpdate($"+CIEV: {callIdx},0", callIdx, setupIdx, ref hfpSaw);
     Check(callIdx == 2 && setupIdx == 3 &&
-          u1 == HfpCallUpdateKind.Alerting && u2 == HfpCallUpdateKind.Active && u3 == HfpCallUpdateKind.Ended,
-        "BluetoothHfpClient parses HFP +CIND indices and +CIEV live call transitions");
+          u1 == HfpCallUpdateKind.Alerting && u2 == HfpCallUpdateKind.Active && u3 == HfpCallUpdateKind.Ended &&
+          BluetoothHfpClient.ParseBsirInBandRingtone("+BSIR: 0") == false &&
+          BluetoothHfpClient.ParseBsirInBandRingtone("+BSIR: 1") == true &&
+          BluetoothHfpClient.ParseBsirInBandRingtone("OK") is null,
+        "BluetoothHfpClient parses HFP +CIND indices, +CIEV live call transitions, and +BSIR in-band ringtone state");
 
     const string sampleCchVcf = """
         BEGIN:VCARD
@@ -1192,8 +1300,10 @@ try
 
     var contactsCleaner = new BluetoothContactsStore();
     contactsCleaner.RecordCaller("198");
+    contactsCleaner.RecordCallEntry("\u200E", "Phone", "Missed");
+    contactsCleaner.RecordCallEntry("", "Missed Call", "Missed");
     Check(contactsCleaner.Contacts.Count == 0 && contactsCleaner.RecentCalls.Count == 1,
-        "BluetoothContactsStore.RecordCaller routes unsaved numbers to Recents and keeps Contacts clean");
+        "BluetoothContactsStore.RecordCaller routes unsaved numbers to Recents, ignores blank/placeholder calls, and keeps Contacts clean");
 
     var subTrack = AmsProtocol.BuildSubscribeEntity(AmsProtocol.EntityTrack, AmsProtocol.TrackAttrArtist, AmsProtocol.TrackAttrTitle);
     var parsedAms = AmsProtocol.ParseEntityUpdate([AmsProtocol.EntityTrack, AmsProtocol.TrackAttrTitle, 0x00, .. System.Text.Encoding.UTF8.GetBytes("Blinding Lights")]);
@@ -1206,6 +1316,117 @@ try
           pbInfo is { IsPlaying: true, PlaybackRate: 1.0 } &&
           pmSnap.HasPhoneMedia && pmSnap.IsPlaying && pmSnap.Title == "Believer" && pmSnap.Artist == "Imagine Dragons" && pmSnap.DeviceName == "Redmi 9A",
         "AmsProtocol & BluetoothPhoneMediaService parse Apple BLE AMS updates and Android companion media cleanly");
+
+    // Verify Apple PBAP grouped vCard properties (BOM + item1.TEL + timezone offset) & SettingsStore auto-connect defaults
+    var iosGroupedVcf = "\uFEFFBEGIN:VCARD\r\nVERSION:3.0\r\nN:;;;;\r\nitem1.TEL;type=CELL:+919595782004\r\nX-IRMC-CALL-DATETIME;TYPE=DIALED:20261216T104500+0530\r\nEND:VCARD\r\n";
+    var iosRecents = BluetoothContactsStore.ParseVcfRecentCalls(iosGroupedVcf, known);
+    Check(iosRecents.Count == 1 && iosRecents[0].Name == "Abbu" && iosRecents[0].CallType == "Outgoing" && iosRecents[0].Phone == "+919595782004",
+        "BluetoothContactsStore.ParseVcfRecentCalls handles BOM, item1.TEL groups, and timezone offsets");
+
+    var btSetPath = Path.Combine(tmpDir, "bt-auto.json");
+    var btSet = SettingsStore.Load(btSetPath);
+    btSet.LastBluetoothAddress = 0x78A7C7A2A5B0UL;
+    btSet.LastBluetoothName = "Asep's iPhone";
+    btSet.LastBluetoothKind = "Phone";
+    SettingsStore.Save(btSet, btSetPath);
+    var btSetReload = SettingsStore.Load(btSetPath);
+    Check(btSetReload.BluetoothAutoConnect && btSetReload.StrictAppBluetoothProfileOnly &&
+          btSetReload.LastBluetoothAddress == 0x78A7C7A2A5B0UL && btSetReload.LastBluetoothName == "Asep's iPhone",
+        "SettingsStore persists Bluetooth auto-connect, strict app profile default, and previous device metadata");
+
+    // Verify strict app-only Bluetooth profile access suite
+    var strictSettings = new AppSettings { StrictAppBluetoothProfileOnly = true };
+    var headphonesWin = new BluetoothDeviceItem("win-audio-1", "Leaf Bass Pro", "Audio", false, true, 90, "11:22:33:44:55:66", 0x112233445566UL);
+    var windowsPhoneUnapproved = new BluetoothDeviceItem("win-phone-2", "Other Phone", "Phone", true, true, 75, "22:33:44:55:66:77", 0x223344556677UL);
+    var approvedIphone = new BluetoothDeviceItem("app-phone-1", "Asep's iPhone", "Phone", true, true, 82, "78:A7:C7:A2:A5:B0", 0x78A7C7A2A5B0UL);
+
+    var partBefore = BluetoothAccessProfile.Partition(strictSettings, [headphonesWin, windowsPhoneUnapproved]);
+    Check(partBefore.Permitted.Count == 0 &&
+          partBefore.Denied.Count == 2 &&
+          BluetoothAccessProfile.SelectStartupTarget(strictSettings) is null,
+        "Strict app profile blocks unapproved Windows Bluetooth devices (Audio + Phone) and never auto-connects them");
+
+    var addedProf = BluetoothAccessProfile.ApproveOrUpdate(strictSettings.ApprovedBluetoothDevices, "app-phone-1", "Asep's iPhone", "Phone", 0x78A7C7A2A5B0UL, true);
+    var profKey = BluetoothAccessProfile.GetProfileKey(addedProf);
+    var partAfterApprove = BluetoothAccessProfile.Partition(strictSettings, [headphonesWin, approvedIphone]);
+    BluetoothAccessProfile.SetPermission(strictSettings.ApprovedBluetoothDevices, profKey, "calls", false);
+    BluetoothAccessProfile.SetPermission(strictSettings.ApprovedBluetoothDevices, profKey, "media", false);
+    var partRestricted = BluetoothAccessProfile.Partition(strictSettings, [headphonesWin, approvedIphone]);
+    var startupApproved = BluetoothAccessProfile.SelectStartupTarget(strictSettings);
+    var removedProf = BluetoothAccessProfile.Remove(strictSettings.ApprovedBluetoothDevices, profKey);
+    var partAfterRemove = BluetoothAccessProfile.Partition(strictSettings, [headphonesWin, approvedIphone]);
+    Check(partAfterApprove.Permitted.Count == 1 && partAfterApprove.Permitted[0].Name == "Asep's iPhone" &&
+          partAfterApprove.Denied.Count == 1 && partAfterApprove.Denied[0].Name == "Leaf Bass Pro" &&
+          partRestricted.Permitted.Count == 1 && !partRestricted.Permitted[0].SupportsCalls && partRestricted.Permitted[0].BatteryPercent is null &&
+          startupApproved?.Name == "Asep's iPhone" &&
+          removedProf is not null &&
+          partAfterRemove.Permitted.Count == 0 && partAfterRemove.Denied.Count == 2,
+        "BluetoothAccessProfile manages approve, strict block, per-device permissions (calls/battery), startup auto-connect, and revocation");
+
+    using var btHubRadioTest = new BluetoothHubService();
+    _ = await BluetoothHubService.CheckSystemRadioOnAsync();
+    btHubRadioTest.ClearStateForDisabled();
+    Check(btHubRadioTest.Devices.Count == 0 && btHubRadioTest.NearbyDevices.Count == 0 &&
+          btHubRadioTest.StatusText == "Bluetooth is Off" && btSetReload.BluetoothEnabled,
+        "BluetoothHubService clears state cleanly when disabled and queries real Windows Bluetooth radio status");
+
+    // Verify dual-mode iPhone BLE Random Private Address matches Classic approved profile while blocking distinct Classic phones/headsets
+    var dualModeSettings = new AppSettings { StrictAppBluetoothProfileOnly = true };
+    BluetoothAccessProfile.ApproveOrUpdate(
+        dualModeSettings.ApprovedBluetoothDevices,
+        "Bluetooth#Bluetootha0:02:a5:db:39:08-78:a7:c7:a2:a5:b0",
+        "Asep\u2019s iPhone",
+        "Phone",
+        0x78A7C7A2A5B0UL,
+        isBle: false);
+    Check(BluetoothAccessProfile.IsDevicePermitted(dualModeSettings, "Asep's iPhone", 0x4D1122334455UL, "BluetoothLE#BluetoothLEa0:02:a5:db:39:08-4d:11:22:33:44:55") &&
+          BluetoothAccessProfile.IsDevicePermitted(dualModeSettings, "Asep\u2019s iPhone", 0x4D1122334455UL, "") &&
+          !BluetoothAccessProfile.IsDevicePermitted(dualModeSettings, "Asep's iPhone", 0x998877665544UL, "Bluetooth#Bluetootha0:02:a5:db:39:08-99:88:77:66:55:44") &&
+          !BluetoothAccessProfile.IsDevicePermitted(dualModeSettings, "Leaf Bass Pro", 0x112233445566UL, "Bluetooth#Bluetootha0:02:a5:db:39:08-11:22:33:44:55:66"),
+        "BluetoothAccessProfile admits BLE Random Private Address for approved dual-mode phones while blocking unapproved/spoofed Classic devices");
+
+    var stab = new BluetoothConnectionStabilityGate();
+    stab.MarkConfirmed("asepsiphone");
+    bool realDrop = stab.RecordDisconnect("asepsiphone");
+    int ghostGen = stab.BeginConnect("asepsiphone");
+    bool secondDropSuppress = stab.RecordDisconnect("asepsiphone");
+    bool ghostConfirmBlocked = !stab.TryConfirm("asepsiphone", ghostGen);
+    int realReconnectGen = stab.BeginConnect("asepsiphone");
+    bool realConfirmOk = stab.TryConfirm("asepsiphone", realReconnectGen);
+    Check(realDrop && !secondDropSuppress && ghostConfirmBlocked && realConfirmOk &&
+          BluetoothPairingService.MatchesPairedName("Asep's iPhone", "Asep\u2019s iPhone") &&
+          !BluetoothPairingService.MatchesPairedName("Leaf Bass Pro", "Asep\u2019s iPhone"),
+        "BluetoothConnectionStabilityGate suppresses teardown ghost Connect/Disconnect flaps while confirming stable reconnects");
+
+    var sampleContacts = new List<BluetoothContactItem>
+    {
+        new("Ammi", "+919284448565", "Phone"),
+        new("Abbu", "+919595782004", "Phone"),
+    };
+    var unnamedMapXml = "<MAP-msg-listing version=\"1.0\">" +
+                        "<msg handle=\"10\" subject=\"Ttext\" sender_name=\"\" sender_addressing=\"+919284448565\" recipient_addressing=\"tel:9595782004\" datetime=\"20261216T132900\"/>" +
+                        "<msg handle=\"11\" subject=\"OTP 9988\" sender_addressing=\"HDFC Bank\" datetime=\"20261216T133000\"/>" +
+                        "</MAP-msg-listing>";
+    var resolvedMap = BluetoothMessagesStore.ParseMapListingXml(unnamedMapXml, sampleContacts);
+    Check(BluetoothContactsStore.ResolveContactName(sampleContacts, "9284448565") == "Ammi" &&
+          BluetoothContactsStore.ResolveContactName(sampleContacts, "tel:+919284448565") == "Ammi" &&
+          BluetoothContactsStore.ResolveContactName(sampleContacts, "HDFC Bank") == "HDFC Bank" &&
+          resolvedMap.Count == 2 &&
+          resolvedMap[0].Sender == "Ammi" &&
+          resolvedMap[0].Recipient == "Abbu" &&
+          resolvedMap[1].Sender == "HDFC Bank",
+        "BluetoothMessagesStore & BluetoothContactsStore resolve contact names for empty/numeric MAP senders and recipients");
+
+    var connT0 = DateTime.UtcNow;
+    var batEarlyPnp = BluetoothHubService.ResolvePhoneBatteryReading("Phone", null, null, false, pnpFallbackPercent: 99, connT0, connT0.AddSeconds(2));
+    var batLiveGatt = BluetoothHubService.ResolvePhoneBatteryReading("Phone", 43, null, false, pnpFallbackPercent: 99, connT0, connT0.AddSeconds(2));
+    var batAfterGrace = BluetoothHubService.ResolvePhoneBatteryReading("Phone", null, null, false, pnpFallbackPercent: 77, connT0, connT0.AddSeconds(8));
+    var batAudioImmediate = BluetoothHubService.ResolvePhoneBatteryReading("Audio", null, null, false, pnpFallbackPercent: 85, connT0, connT0.AddSeconds(1));
+    Check(batEarlyPnp.BatteryPercent is null && batEarlyPnp.IsPending && !batEarlyPnp.VerifiedNow &&
+          batLiveGatt.BatteryPercent == 43 && !batLiveGatt.IsPending && batLiveGatt.VerifiedNow &&
+          batAfterGrace.BatteryPercent == 77 && !batAfterGrace.IsPending &&
+          batAudioImmediate.BatteryPercent == 85 && !batAudioImmediate.IsPending,
+        "BluetoothHubService holds stale phone PnP battery during grace while promoting live GATT immediately");
 }
 finally
 {
