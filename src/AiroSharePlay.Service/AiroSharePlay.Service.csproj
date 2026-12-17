@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
-    <AssemblyName>AiroSharePlayService</AssemblyName>
+    <AssemblyName>AiroNotchService</AssemblyName>
     <RootNamespace>NekoDrop.Service</RootNamespace>
     <UseWPF>false</UseWPF>
     <UseWindowsForms>false</UseWindowsForms>
@@ -11,7 +11,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>CA1416</NoWarn>
-    <ApplicationIcon>..\AiroSharePlay.App\Assets\airoshareplay.ico</ApplicationIcon>
+    <ApplicationIcon>..\AiroSharePlay.App\Assets\aironotch.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.WindowsDesktop.App" />

@@ -243,14 +243,14 @@ public partial class AirPlayWindow : Window
     void OnWindowClosed(object? sender, EventArgs e)
     {
         _disposed = true;
-        try { _controller?.Close(); } catch (Exception) { }
+        var ctrl = _controller;
+        var wv = _webview;
         _controller = null;
         _webview = null;
-        if (_webviewModule != IntPtr.Zero)
-        {
-            try { FreeLibrary(_webviewModule); } catch (Exception) { }
-            _webviewModule = IntPtr.Zero;
-        }
+        try { ctrl?.Close(); } catch (Exception) { }
+        try { if (wv is not null && Marshal.IsComObject(wv)) Marshal.ReleaseComObject(wv); } catch (Exception) { }
+        try { if (ctrl is not null && Marshal.IsComObject(ctrl)) Marshal.ReleaseComObject(ctrl); } catch (Exception) { }
+        _webviewModule = IntPtr.Zero;
         if (!_closedBySession) _onUserClose?.Invoke();
     }
 
@@ -269,30 +269,32 @@ public partial class AirPlayWindow : Window
             }
         }
 
-        foreach (var rootKey in new[]
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        foreach (var (hive, baseFolder) in new[]
         {
-            RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32),
-            RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry32),
+            (RegistryHive.LocalMachine, pf86),
+            (RegistryHive.CurrentUser, localApp),
         })
         {
             try
             {
+                using var rootKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry32);
                 using var sub = rootKey.OpenSubKey(@"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}");
                 var pv = sub?.GetValue("pv") as string;
-                if (!string.IsNullOrWhiteSpace(pv))
+                if (!string.IsNullOrWhiteSpace(pv) && !string.IsNullOrWhiteSpace(baseFolder))
                 {
-                    var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-                    var dll = Path.Combine(pf86, "Microsoft", "EdgeWebView", "Application", pv, "EBWebView", archFolder, "EmbeddedBrowserWebView.dll");
+                    var dll = Path.Combine(baseFolder, "Microsoft", "EdgeWebView", "Application", pv, "EBWebView", archFolder, "EmbeddedBrowserWebView.dll");
                     if (File.Exists(dll)) return dll;
                 }
             }
             catch (Exception) { }
         }
 
-        var prog86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
         var prog = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        AddRoot(Path.Combine(prog86, "Microsoft", "EdgeWebView", "Application"));
-        AddRoot(Path.Combine(prog86, "Microsoft", "EdgeCore"));
+        AddRoot(Path.Combine(localApp, "Microsoft", "EdgeWebView", "Application"));
+        AddRoot(Path.Combine(pf86, "Microsoft", "EdgeWebView", "Application"));
+        AddRoot(Path.Combine(pf86, "Microsoft", "EdgeCore"));
         AddRoot(Path.Combine(prog, "Microsoft", "EdgeWebView", "Application"));
         AddRoot(Path.Combine(prog, "Microsoft", "EdgeCore"));
         return candidates.OrderByDescending(c => c.Ver).Select(c => c.Path).FirstOrDefault();

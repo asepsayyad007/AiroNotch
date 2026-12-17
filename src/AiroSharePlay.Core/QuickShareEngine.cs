@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 namespace AiroSharePlay.Core;
 
 /// <summary>
-/// Manages the native Rust Google Quick Share daemon (<c>airoshareplay-quickshare.exe</c>)
+/// Manages the native Rust Google Quick Share daemon (<c>aironotch-quickshare.exe</c>)
 /// over standard Wi-Fi/Ethernet LAN (mDNS + UKEY2 TCP). Zero admin or AWDL driver required.
 /// </summary>
 public sealed class QuickShareEngine : IDisposable
@@ -46,7 +46,7 @@ public sealed class QuickShareEngine : IDisposable
     public async Task StartAsync(AppSettings s)
     {
         var exe = RuntimeLocator.FindQuickShareExe()
-            ?? throw new FileNotFoundException("airoshareplay-quickshare.exe not found");
+            ?? throw new FileNotFoundException("aironotch-quickshare.exe not found");
         Directory.CreateDirectory(s.SaveFolder);
         _deviceName = string.IsNullOrWhiteSpace(s.DeviceName) ? Environment.MachineName : s.DeviceName.Trim();
         _bt ??= new QuickShareBluetooth(

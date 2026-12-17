@@ -24,6 +24,7 @@ public static class BluetoothHfpClient
 {
     static readonly Guid HfpAgUuid = new("0000111f-0000-1000-8000-00805f9b34fb");
     static readonly object SessionGate = new();
+    static readonly SemaphoreSlim DialOpLock = new(1, 1);
     static StreamSocket? _activeSocket;
     static Stream? _activeOut;
     static CancellationTokenSource? _sessionCts;
@@ -40,8 +41,16 @@ public static class BluetoothHfpClient
         if (btAddress == 0)
             return (false, "No Bluetooth phone address available — tap Repair in Bluetooth");
 
-        CloseActiveSession();
-        return await StartPersistentCallSessionAsync(btAddress, $"ATD{clean};", onCallUpdate, ct).ConfigureAwait(false);
+        await DialOpLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            CloseActiveSession();
+            return await StartPersistentCallSessionAsync(btAddress, $"ATD{clean};", onCallUpdate, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            DialOpLock.Release();
+        }
     }
 
     public static async Task<bool> AnswerAsync(ulong btAddress, CancellationToken ct = default)
@@ -128,20 +137,29 @@ public static class BluetoothHfpClient
         if (sock is null)
             return (null, "Could not open Bluetooth call channel — tap Repair", "");
 
-        var inStream = sock.InputStream.AsStreamForRead();
-        var outStream = sock.OutputStream.AsStreamForWrite();
+        try
+        {
+            var inStream = sock.InputStream.AsStreamForRead();
+            var outStream = sock.OutputStream.AsStreamForWrite();
 
-        // Low-latency HFP SLC initialization
-        await SendAtAndDrainAsync(outStream, inStream, "AT+BRSF=23\r", 260, ct).ConfigureAwait(false);
-        if (fastOneShot)
-            return (sock, "", "");
-
-        var cindMap = await SendAtAndDrainAsync(outStream, inStream, "AT+CIND=?\r", 260, ct).ConfigureAwait(false);
-        await SendAtAndDrainAsync(outStream, inStream, "AT+CIND?\r", 220, ct).ConfigureAwait(false);
-        await SendAtAndDrainAsync(outStream, inStream, "AT+CMER=3,0,0,1\r", 220, ct).ConfigureAwait(false);
-        await SendAtAndDrainAsync(outStream, inStream, "AT+CHLD=?\r", 200, ct).ConfigureAwait(false);
-        await SendAtAndDrainAsync(outStream, inStream, "AT+CLIP=1\r", 180, ct).ConfigureAwait(false);
-        return (sock, "", cindMap);
+            // Complete HFP 1.7 SLC initialization (BRSF, BAC, CIND=?, CIND?, CMER, CHLD=?, CLIP=1)
+            await SendAtAndDrainAsync(outStream, inStream, "AT+BRSF=151\r", 260, ct).ConfigureAwait(false);
+            await SendAtAndDrainAsync(outStream, inStream, "AT+BAC=1,2\r", 200, ct).ConfigureAwait(false);
+            var cindMap = await SendAtAndDrainAsync(outStream, inStream, "AT+CIND=?\r", 260, ct).ConfigureAwait(false);
+            await SendAtAndDrainAsync(outStream, inStream, "AT+CIND?\r", 220, ct).ConfigureAwait(false);
+            await SendAtAndDrainAsync(outStream, inStream, "AT+CMER=3,0,0,1\r", 220, ct).ConfigureAwait(false);
+            if (!fastOneShot)
+            {
+                await SendAtAndDrainAsync(outStream, inStream, "AT+CHLD=?\r", 200, ct).ConfigureAwait(false);
+                await SendAtAndDrainAsync(outStream, inStream, "AT+CLIP=1\r", 180, ct).ConfigureAwait(false);
+            }
+            return (sock, "", cindMap);
+        }
+        catch
+        {
+            try { sock.Dispose(); } catch { }
+            throw;
+        }
     }
 
     static async Task<(bool Ok, string Message)> StartPersistentCallSessionAsync(
@@ -162,6 +180,7 @@ public static class BluetoothHfpClient
             var inStream = sock.InputStream.AsStreamForRead();
             var outStream = sock.OutputStream.AsStreamForWrite();
 
+            bool sawActiveOrSetup = false;
             var (callIdx, callSetupIdx) = ParseCindIndices(cindMap);
             var reply = await SendAtAndDrainAsync(outStream, inStream, $"{primaryCmd}\r", 2200, ct).ConfigureAwait(false);
             AppLogger.Write("hfp", $"Dial {primaryCmd} reply={reply.Replace("\r", " ").Replace("\n", " ").Trim()}");
@@ -171,6 +190,20 @@ public static class BluetoothHfpClient
             {
                 try { sock.Dispose(); } catch { }
                 return (false, $"Phone rejected call ({reply.Trim()})");
+            }
+
+            foreach (var rLine in reply.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var preBcs = ParseBcsCodecSelection(rLine);
+                if (preBcs is int preCodec)
+                {
+                    var bcsCmd = Encoding.ASCII.GetBytes($"AT+BCS={preCodec}\r");
+                    await outStream.WriteAsync(bcsCmd, ct).ConfigureAwait(false);
+                    await outStream.FlushAsync(ct).ConfigureAwait(false);
+                }
+                var preUpd = ParseCievCallUpdate(rLine, callIdx, callSetupIdx, ref sawActiveOrSetup);
+                if (preUpd is { } preKind)
+                    onCallUpdate?.Invoke(preKind);
             }
 
             var cts = new CancellationTokenSource();
@@ -186,7 +219,6 @@ public static class BluetoothHfpClient
             {
                 var buf = new byte[512];
                 var sb = new StringBuilder();
-                bool sawActiveOrSetup = false;
                 try
                 {
                     while (!cts.Token.IsCancellationRequested)
@@ -196,27 +228,38 @@ public static class BluetoothHfpClient
                         var chunk = Encoding.ASCII.GetString(buf, 0, n);
                         AppLogger.Write("hfp", $"RX: {chunk.Replace("\r", " ").Replace("\n", " ").Trim()}");
                         sb.Append(chunk);
-                        if (chunk.Contains("NO CARRIER", StringComparison.OrdinalIgnoreCase) ||
-                            chunk.Contains("BUSY", StringComparison.OrdinalIgnoreCase))
-                        {
-                            onCallUpdate?.Invoke(HfpCallUpdateKind.Ended);
-                            break;
-                        }
-                        var lines = sb.ToString().Split('\n');
+                        var accumulated = sb.ToString();
+                        bool endsLine = chunk.EndsWith('\n') || chunk.EndsWith('\r');
+                        var lines = accumulated.Split(['\r', '\n'], StringSplitOptions.None);
                         sb.Clear();
-                        if (!chunk.EndsWith('\n'))
+                        if (!endsLine)
                             sb.Append(lines[^1]);
-                        int limit = chunk.EndsWith('\n') ? lines.Length : lines.Length - 1;
+                        int limit = endsLine ? lines.Length : lines.Length - 1;
+                        bool ended = false;
                         for (int i = 0; i < limit; i++)
                         {
-                            var bsir = ParseBsirInBandRingtone(lines[i]);
+                            var line = lines[i].Trim();
+                            if (line.Length == 0) continue;
+                            if (line.Contains("NO CARRIER", StringComparison.OrdinalIgnoreCase) ||
+                                line.Contains("BUSY", StringComparison.OrdinalIgnoreCase))
+                            {
+                                onCallUpdate?.Invoke(HfpCallUpdateKind.Ended);
+                                ended = true;
+                                break;
+                            }
+                            var bcsId = ParseBcsCodecSelection(line);
+                            if (bcsId is int codec)
+                            {
+                                _ = TrySendOnActiveSessionAsync($"AT+BCS={codec}\r", CancellationToken.None);
+                            }
+                            var bsir = ParseBsirInBandRingtone(line);
                             if (bsir is bool inBand)
                             {
                                 onCallUpdate?.Invoke(inBand
                                     ? HfpCallUpdateKind.InBandRingtoneActive
                                     : HfpCallUpdateKind.InBandRingtoneMuted);
                             }
-                            var upd = ParseCievCallUpdate(lines[i], callIdx, callSetupIdx, ref sawActiveOrSetup);
+                            var upd = ParseCievCallUpdate(line, callIdx, callSetupIdx, ref sawActiveOrSetup);
                             if (upd is { } kind)
                             {
                                 onCallUpdate?.Invoke(kind);
@@ -224,6 +267,7 @@ public static class BluetoothHfpClient
                                     cts.Cancel();
                             }
                         }
+                        if (ended) break;
                     }
                 }
                 catch { }
@@ -244,7 +288,7 @@ public static class BluetoothHfpClient
         }
     }
 
-    static async Task<(bool Ok, string Message)> SendOneShotCommandAsync(ulong btAddress, string primaryCmd, CancellationToken ct)
+    static async Task<(bool Ok, string Message)> SendOneShotCommandAsync(ulong btAddress, string primaryCmd, CancellationToken ct, bool handleBcsCodec = false)
     {
         try
         {
@@ -253,15 +297,50 @@ public static class BluetoothHfpClient
             using var owned = sock;
             using var inStream = sock.InputStream.AsStreamForRead();
             using var outStream = sock.OutputStream.AsStreamForWrite();
-            var reply = await SendAtAndDrainAsync(outStream, inStream, $"{primaryCmd}\r", 900, ct).ConfigureAwait(false);
-            return reply.Contains("ERROR", StringComparison.OrdinalIgnoreCase)
-                ? (false, reply.Trim())
-                : (true, $"Sent {primaryCmd}");
+            var reply = await SendAtAndDrainAsync(outStream, inStream, $"{primaryCmd}\r", handleBcsCodec ? 1400 : 900, ct).ConfigureAwait(false);
+            if (reply.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
+                return (false, reply.Trim());
+
+            if (handleBcsCodec)
+            {
+                int? codec = ParseBcsCodecSelection(reply);
+                if (codec is null)
+                {
+                    var extra = await DrainUnsolicitedAsync(inStream, 900, ct).ConfigureAwait(false);
+                    codec = ParseBcsCodecSelection(extra);
+                }
+                if (codec is int id)
+                {
+                    await SendAtAndDrainAsync(outStream, inStream, $"AT+BCS={id}\r", 700, ct).ConfigureAwait(false);
+                    await Task.Delay(250, ct).ConfigureAwait(false);
+                }
+            }
+            return (true, $"Sent {primaryCmd}");
         }
         catch (Exception ex)
         {
             return (false, ex.Message);
         }
+    }
+
+    static async Task<string> DrainUnsolicitedAsync(Stream inStream, int waitMs, CancellationToken ct)
+    {
+        var sb = new StringBuilder();
+        var buf = new byte[256];
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(waitMs);
+        try
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                int n = await inStream.ReadAsync(buf, cts.Token).ConfigureAwait(false);
+                if (n <= 0) break;
+                sb.Append(Encoding.ASCII.GetString(buf, 0, n));
+                if (sb.ToString().Contains("+BCS:", StringComparison.OrdinalIgnoreCase)) break;
+            }
+        }
+        catch (OperationCanceledException) { }
+        return sb.ToString();
     }
 
     public static (int CallIdx, int CallSetupIdx) ParseCindIndices(string cindResponse)
@@ -296,6 +375,34 @@ public static class BluetoothHfpClient
             if (val == 0 && sawActivity) return null; // wait for call=1 or NO CARRIER
         }
         return null;
+    }
+
+    public static async Task<(bool Ok, string Message)> TransferAudioToPcAsync(ulong btAddress, CancellationToken ct = default)
+    {
+        if (await TrySendOnActiveSessionAsync("AT+BCC\r", ct).ConfigureAwait(false))
+            return (true, "Requested PC speaker + mic audio via HFP");
+        if (btAddress == 0)
+            return (false, "No Bluetooth phone address available");
+        var (ok, msg) = await SendOneShotCommandAsync(btAddress, "AT+BCC", ct, handleBcsCodec: true).ConfigureAwait(false);
+        return (ok, ok ? "Requested PC speaker + mic audio via HFP" : msg);
+    }
+
+    public static async Task<bool> TransferAudioToPhoneAsync(bool keepActiveDialSession, ulong btAddress, CancellationToken ct = default)
+    {
+        if (btAddress != 0 && keepActiveDialSession)
+        {
+            await TrySendOnActiveSessionAsync("AT+NREC=1\r", ct).ConfigureAwait(false);
+            return true;
+        }
+        CloseActiveSession();
+        return true;
+    }
+
+    public static int? ParseBcsCodecSelection(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return null;
+        var m = System.Text.RegularExpressions.Regex.Match(line, @"\+BCS:\s*(\d+)");
+        return m.Success && int.TryParse(m.Groups[1].Value, out int id) ? id : null;
     }
 
     public static bool? ParseBsirInBandRingtone(string line)

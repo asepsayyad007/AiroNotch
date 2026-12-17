@@ -58,8 +58,8 @@ public sealed partial class ClipboardServer : IDisposable
     bool _requireToken;
     bool _pinEnabled;
     string _pin = "";
-    string _mdnsHost = "airoshareplay";
-    string _deviceName = "AiroSharePlay";
+    string _mdnsHost = "aironotch";
+    string _deviceName = "AiroNotch";
     string _sendShortcutUrl = "";
     string _copyShortcutUrl = "";
 
@@ -276,9 +276,11 @@ public sealed partial class ClipboardServer : IDisposable
                 if (method is null) return;
 
                 var (path, query) = ParseTarget(rawTarget);
-                headers.TryGetValue("x-airoshareplay-token", out var hdrToken);
+                if (!headers.TryGetValue("x-aironotch-token", out var hdrToken))
+                    headers.TryGetValue("x-airoshareplay-token", out hdrToken);
                 query.TryGetValue("t", out var qToken);
-                headers.TryGetValue("x-airoshareplay-pin", out var hdrPin);
+                if (!headers.TryGetValue("x-aironotch-pin", out var hdrPin))
+                    headers.TryGetValue("x-airoshareplay-pin", out hdrPin);
                 query.TryGetValue("pin", out var qPin);
                 var sessionCookie = ExtractCookie(headers, "airo_sess");
                 string remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "lan";
@@ -388,7 +390,7 @@ public sealed partial class ClipboardServer : IDisposable
                             return;
                         }
                         await WriteTextResponseAsync(stream, 401, "Unauthorized",
-                            "PIN unlock required. Open the AiroNotch page or supply X-AiroSharePlay-Pin.");
+                            "PIN unlock required. Open the AiroNotch page or supply X-AiroNotch-Pin.");
                         return;
                     }
                 }

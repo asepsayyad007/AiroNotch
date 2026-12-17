@@ -94,6 +94,7 @@ public static class WifiStateParser
                 bool match = tapId is { Length: > 0 }
                     ? (Guid.TryParse(tapId, out var target) && Guid.TryParse(n.Id, out var id) && id == target)
                     : (n.Name.Equals("nekodrop", StringComparison.OrdinalIgnoreCase) ||
+                       n.Name.Equals("AiroNotch", StringComparison.OrdinalIgnoreCase) ||
                        n.Name.Equals("AiroSharePlay", StringComparison.OrdinalIgnoreCase) ||
                        (windowsFallback && n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211));
                 if (!match) continue;

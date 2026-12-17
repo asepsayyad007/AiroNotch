@@ -72,7 +72,7 @@ if (args.Contains("--give-back"))
 if (args.Contains("--status"))
 {
     var tap = StationTap.Find();
-    Console.WriteLine(tap is null ? "station TAP: no AiroSharePlay/nekodrop TAP-Windows adapter found"
+    Console.WriteLine(tap is null ? "station TAP: no AiroNotch TAP-Windows adapter found"
         : $"station TAP: {tap.Name} {tap.Id} ({tap.OperationalStatus})");
     var card = Card.Find();
     Console.WriteLine(card is null ? "card: none found"
@@ -99,11 +99,11 @@ if (args.Contains("--status"))
 
 if (!System.Security.Principal.WindowsIdentity.GetCurrent().IsSystem)
 {
-    Console.Error.WriteLine("AiroSharePlayService runs as a Windows service (LocalSystem). Use --status, --selftest, --install-service, --uninstall-service, or --give-back here.");
+    Console.Error.WriteLine("AiroNotchService runs as a Windows service (LocalSystem). Use --status, --selftest, --install-service, --uninstall-service, or --give-back here.");
     return;
 }
 
-Win32ServiceHost.Run("AiroSharePlayService");
+Win32ServiceHost.Run("AiroNotchService");
 
 internal static class Win32ServiceHost
 {

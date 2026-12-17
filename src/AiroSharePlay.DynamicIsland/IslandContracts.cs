@@ -21,7 +21,10 @@ public sealed record IslandCallItem(
     string State, // Incoming | Outgoing | Active
     bool Muted,
     string DurationText,
-    bool IsSilent = false);
+    bool IsSilent = false,
+    DateTimeOffset? StartedAtUtc = null,
+    bool AudioOnPc = false,
+    string AudioRouteNote = "");
 
 public sealed record IslandPeerItem(
     string Id,
@@ -102,7 +105,9 @@ public sealed record IslandWifiSnapshot(
     bool CardCannotKeepWifi,
     IReadOnlyList<IslandWifiNetworkItem> Networks,
     IReadOnlyList<IslandKnownNetworkItem> KnownNetworks,
-    string? PasswordPromptSsid = null);
+    string? PasswordPromptSsid = null,
+    bool SystemWifiOn = true,
+    bool IsRadioToggling = false);
 
 public sealed record IslandCapabilityBadge(
     string Id,
@@ -248,7 +253,13 @@ public sealed record IslandBluetoothSnapshot(
     IReadOnlyList<IslandBluetoothApprovedProfileItem>? ApprovedProfiles = null,
     IReadOnlyList<IslandBluetoothBlockedItem>? BlockedDevices = null,
     bool BluetoothEnabled = true,
-    bool SystemRadioOn = true);
+    bool SystemRadioOn = true,
+    bool IsRadioToggling = false,
+    string? ConnectingProfileKey = null,
+    string? ConnectingDeviceName = null,
+    string? FailedProfileKey = null,
+    string? FailedReason = null,
+    bool IsHealing = false);
 
 public sealed record IslandPluginItem(
     string Id,
@@ -378,6 +389,7 @@ public sealed class IslandCallbacks
     public Action<string?>? WifiScan { get; init; }
     public Action<string, string?, bool?, bool>? WifiConnect { get; init; }
     public Action? WifiDisconnect { get; init; }
+    public Action<bool>? ToggleSystemWifiRadio { get; init; }
     public Action<string>? WifiForget { get; init; }
     public Action<string, bool>? WifiSetAuto { get; init; }
     public Action<string>? SetAirDropMode { get; init; }
@@ -421,6 +433,7 @@ public sealed class IslandCallbacks
     public Action? AnswerPhoneCall { get; init; }
     public Action? HangupPhoneCall { get; init; }
     public Action? TogglePhoneCallMute { get; init; }
+    public Action? TogglePhoneCallAudioRoute { get; init; }
     public Action<string>? DialPhoneCall { get; init; }
     public Action? ScanBluetooth { get; init; }
     public Action? StopBluetoothDiscovery { get; init; }
@@ -439,6 +452,7 @@ public sealed class IslandCallbacks
     public Action? AcknowledgeUnreadMessages { get; init; }
     public Action? AcknowledgeMissedCalls { get; init; }
     public Action? RepairBluetooth { get; init; }
+    public Action? HealBluetooth { get; init; }
     public Action? RetryBluetoothConnect { get; init; }
     public Action<bool>? ToggleBluetoothAutoConnect { get; init; }
     public Action? RepairWifi { get; init; }

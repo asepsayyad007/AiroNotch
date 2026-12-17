@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root 'dist'
 
-Write-Host "Building AiroSharePlay ($Configuration)..."
+Write-Host "Building AiroNotch ($Configuration)..."
 dotnet build (Join-Path $root 'AiroSharePlay.sln') -c $Configuration --nologo
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -19,8 +19,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path (Join-Path $env:USERPROFILE '
 }
 & cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$rustExe = Join-Path $root 'src\engines\rust\target\release\airoshareplay-airdrop.exe'
-$quickShareExe = Join-Path $root 'src\engines\rust\target\release\airoshareplay-quickshare.exe'
+$rustExe = Join-Path $root 'src\engines\rust\target\release\aironotch-airdrop.exe'
+$quickShareExe = Join-Path $root 'src\engines\rust\target\release\aironotch-quickshare.exe'
 if (-not (Test-Path $rustExe)) { throw "Missing compiled Rust binary: $rustExe" }
 if (-not (Test-Path $quickShareExe)) { throw "Missing compiled Rust binary: $quickShareExe" }
 
@@ -29,8 +29,8 @@ New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item -Path (Join-Path $appOut '*') -Destination $out -Recurse -Force
 
 $svcOut = Join-Path $root "src\AiroSharePlay.Service\bin\$Configuration\net8.0-windows"
-if (Test-Path (Join-Path $svcOut 'AiroSharePlayService.exe')) {
-    Copy-Item -Path (Join-Path $svcOut 'AiroSharePlayService.*') -Destination $out -Force
+if (Test-Path (Join-Path $svcOut 'AiroNotchService.exe')) {
+    Copy-Item -Path (Join-Path $svcOut 'AiroNotchService.*') -Destination $out -Force
 }
 
 foreach ($eng in @('airplay', 'airdrop', 'scripts')) {
@@ -42,9 +42,9 @@ foreach ($eng in @('airplay', 'airdrop', 'scripts')) {
         Remove-Item -Path (Join-Path $dstEng '__pycache__') -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Copy-Item -LiteralPath $rustExe -Destination (Join-Path $out 'engines\airdrop\airoshareplay-airdrop.exe') -Force
+Copy-Item -LiteralPath $rustExe -Destination (Join-Path $out 'engines\airdrop\aironotch-airdrop.exe') -Force
 New-Item -ItemType Directory -Force (Join-Path $out 'engines\quickshare') | Out-Null
-Copy-Item -LiteralPath $quickShareExe -Destination (Join-Path $out 'engines\quickshare\airoshareplay-quickshare.exe') -Force
+Copy-Item -LiteralPath $quickShareExe -Destination (Join-Path $out 'engines\quickshare\aironotch-quickshare.exe') -Force
 
 $rtDir = Join-Path $root 'runtime'
 foreach ($sub in @('python', 'pydeps', 'awdl', 'driver', 'radio', 'tap')) {

@@ -31,8 +31,8 @@ public sealed class AirDropEngine : IDisposable
         }
         else
         {
-            fileName = RuntimeLocator.FindPython() ?? throw new FileNotFoundException("airoshareplay-airdrop.exe / python.exe not found");
-            script = RuntimeLocator.FindAirDropEngine() ?? throw new FileNotFoundException("airoshareplay-airdrop.exe / airdrop/engine.py not found");
+            fileName = RuntimeLocator.FindPython() ?? throw new FileNotFoundException("aironotch-airdrop.exe / python.exe not found");
+            script = RuntimeLocator.FindAirDropEngine() ?? throw new FileNotFoundException("aironotch-airdrop.exe / airdrop/engine.py not found");
             workingDir = Path.GetDirectoryName(script)!;
         }
         Directory.CreateDirectory(s.SaveFolder);

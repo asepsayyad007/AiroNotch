@@ -5,4 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <NoWarn>CA1416</NoWarn>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AiroSharePlay.Tests" />
+  </ItemGroup>
 </Project>

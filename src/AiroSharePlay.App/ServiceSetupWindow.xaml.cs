@@ -77,8 +77,11 @@ public partial class ServiceSetupWindow : Window
             }
             else
             {
+                int code = app.LastServiceInstallExitCode;
                 HeaderTitle.Text = "AirDrop Setup Incomplete";
-                StatusText.Text = "Administrator permission is required to install and enable AirDrop services.";
+                StatusText.Text = code is 1223 or 0
+                    ? "Administrator permission is required to install and enable AirDrop services."
+                    : $"AirDrop service setup failed (code {code}). Click Install & Enable and approve the admin prompt.";
                 StatusText.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xD6, 0x0A));
                 BadgeBorder.Background = new SolidColorBrush(Color.FromArgb(0x2A, 0xFF, 0x45, 0x3A));
                 BadgeIcon.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xD6, 0x0A));

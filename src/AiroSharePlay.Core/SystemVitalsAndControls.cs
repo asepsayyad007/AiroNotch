@@ -579,7 +579,9 @@ public static class PrivacySensorMonitor
         if (capability == "microphone")
             apps.AddRange(ActiveMediaDetector.SampleActiveCaptureApps());
         return apps
-            .Where(a => !string.IsNullOrWhiteSpace(a) && !a.Equals("AiroSharePlay", StringComparison.OrdinalIgnoreCase))
+            .Where(a => !string.IsNullOrWhiteSpace(a) &&
+                        !a.Equals("AiroNotch", StringComparison.OrdinalIgnoreCase) &&
+                        !a.Equals("AiroSharePlay", StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
     }

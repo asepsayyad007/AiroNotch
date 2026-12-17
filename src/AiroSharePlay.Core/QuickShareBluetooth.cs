@@ -61,7 +61,7 @@ public sealed class QuickShareBluetooth : IDisposable
     string _deviceName = Environment.MachineName;
     byte[] _endpointId = [];
     DateTime _lastFastInitLog = DateTime.MinValue;
-    DateTime _lastExtAdvPeerUtc = DateTime.MinValue;
+    readonly ConcurrentDictionary<ulong, DateTime> _extAdvPeerSeenUtc = new();
     int _pyBtRxPort;
     ulong _localBtAddr;
     bool _extAdvSupported;
@@ -977,7 +977,7 @@ public sealed class QuickShareBluetooth : IDisposable
                 if (TryParseMediumAdvertisement(svcData, out var directPeer, out string reason))
                 {
                     if (IsPublicRfcommPeer(directPeer))
-                        lock (_lock) _lastExtAdvPeerUtc = DateTime.UtcNow;
+                        _extAdvPeerSeenUtc[addr] = DateTime.UtcNow;
                     ReportDiscoveredPeer(directPeer, "ext", addr);
                     continue;
                 }
@@ -988,16 +988,13 @@ public sealed class QuickShareBluetooth : IDisposable
                     continue;
                 }
 
-                // Prefer passive BLE Extended Advertisements when supported, but fall back to
-                // cooldown-gated GATT slot reads if Windows hasn't delivered an ext peer recently.
+                // Prefer passive BLE Extended Advertisements when supported, but only suppress
+                // GATT slot reads for THIS specific peer address if IT recently sent an ext adv.
                 bool localExtAdv;
-                bool recentExtPeer;
-                lock (_lock)
-                {
-                    localExtAdv = _extAdvSupported;
-                    recentExtPeer = (DateTime.UtcNow - _lastExtAdvPeerUtc).TotalSeconds < 2.5;
-                }
-                if (!ShouldFetchGattSlots(localExtAdv, peerExtAdv) && recentExtPeer)
+                lock (_lock) localExtAdv = _extAdvSupported;
+                bool recentExtForThisAddr = _extAdvPeerSeenUtc.TryGetValue(addr, out var seenUtc) &&
+                                            (DateTime.UtcNow - seenUtc).TotalSeconds < 2.5;
+                if (!ShouldFetchGattSlots(localExtAdv, peerExtAdv) && recentExtForThisAddr)
                     continue;
 
                 var addrType = args.BluetoothAddressType;

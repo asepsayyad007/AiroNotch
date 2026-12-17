@@ -45,7 +45,7 @@ try {
   # when $env:TEMP is restricted.
   $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
   if (-not $localAppData) { throw 'Local AppData is unavailable for beacon compilation' }
-  $cacheDir = Join-Path $localAppData 'AiroSharePlay'
+  $cacheDir = Join-Path $localAppData 'AiroNotch'
   $cacheDll = Join-Path $cacheDir 'beacon-shim-v1.dll'
   $watch = $false
   $shimLoaded = $false
@@ -60,7 +60,7 @@ try {
   }
 
   if (-not $shimLoaded) {
-    $compileDir = Join-Path $localAppData ('airoshareplay-beacon-compile-' + [Guid]::NewGuid().ToString('N'))
+    $compileDir = Join-Path $localAppData ('aironotch-beacon-compile-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($compileDir)
     $originalTemp = $env:TEMP
     $originalTmp = $env:TMP

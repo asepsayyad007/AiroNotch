@@ -58,11 +58,13 @@ public static class RuntimeLocator
         {
             foreach (var rel in new[]
             {
+                Path.Combine("engines", "airdrop", "aironotch-airdrop.exe"),
+                Path.Combine("dist", "engines", "airdrop", "aironotch-airdrop.exe"),
+                "aironotch-airdrop.exe",
+                Path.Combine("src", "engines", "rust", "target", "release", "aironotch-airdrop.exe"),
+                Path.Combine("airdrop", "aironotch-airdrop.exe"),
                 Path.Combine("engines", "airdrop", "airoshareplay-airdrop.exe"),
-                Path.Combine("dist", "engines", "airdrop", "airoshareplay-airdrop.exe"),
-                Path.Combine("airoshareplay-airdrop.exe"),
                 Path.Combine("src", "engines", "rust", "target", "release", "airoshareplay-airdrop.exe"),
-                Path.Combine("airdrop", "airoshareplay-airdrop.exe"),
             })
             {
                 var p = Path.Combine(root, rel);
@@ -78,11 +80,13 @@ public static class RuntimeLocator
         {
             foreach (var rel in new[]
             {
+                Path.Combine("engines", "quickshare", "aironotch-quickshare.exe"),
+                Path.Combine("dist", "engines", "quickshare", "aironotch-quickshare.exe"),
+                "aironotch-quickshare.exe",
+                Path.Combine("src", "engines", "rust", "target", "release", "aironotch-quickshare.exe"),
+                Path.Combine("quickshare", "aironotch-quickshare.exe"),
                 Path.Combine("engines", "quickshare", "airoshareplay-quickshare.exe"),
-                Path.Combine("dist", "engines", "quickshare", "airoshareplay-quickshare.exe"),
-                Path.Combine("airoshareplay-quickshare.exe"),
                 Path.Combine("src", "engines", "rust", "target", "release", "airoshareplay-quickshare.exe"),
-                Path.Combine("quickshare", "airoshareplay-quickshare.exe"),
             })
             {
                 var p = Path.Combine(root, rel);
@@ -116,6 +120,9 @@ public static class RuntimeLocator
         {
             foreach (var rel in new[]
             {
+                "AiroNotchService.exe",
+                Path.Combine("src", "AiroSharePlay.Service", "bin", "Release", "net8.0-windows", "AiroNotchService.exe"),
+                Path.Combine("src", "AiroSharePlay.Service", "bin", "Debug", "net8.0-windows", "AiroNotchService.exe"),
                 "AiroSharePlayService.exe",
                 Path.Combine("src", "AiroSharePlay.Service", "bin", "Release", "net8.0-windows", "AiroSharePlayService.exe"),
                 Path.Combine("src", "AiroSharePlay.Service", "bin", "Debug", "net8.0-windows", "AiroSharePlayService.exe"),

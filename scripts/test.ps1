@@ -17,17 +17,17 @@ if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path (Join-Path $env:USERPROFILE '
 & cargo @cargoTestArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$airdropExe = Join-Path $root 'dist\engines\airdrop\airoshareplay-airdrop.exe'
+$airdropExe = Join-Path $root 'dist\engines\airdrop\aironotch-airdrop.exe'
 if (-not (Test-Path $airdropExe)) {
-    throw "Missing staged dist\engines\airdrop\airoshareplay-airdrop.exe"
+    throw "Missing staged dist\engines\airdrop\aironotch-airdrop.exe"
 }
 Write-Host "Running native Rust AirDrop --selftest..."
 & $airdropExe --selftest
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$quickShareExe = Join-Path $root 'dist\engines\quickshare\airoshareplay-quickshare.exe'
+$quickShareExe = Join-Path $root 'dist\engines\quickshare\aironotch-quickshare.exe'
 if (-not (Test-Path $quickShareExe)) {
-    throw "Missing staged dist\engines\quickshare\airoshareplay-quickshare.exe"
+    throw "Missing staged dist\engines\quickshare\aironotch-quickshare.exe"
 }
 Write-Host "Running native Rust Google Quick Share --selftest..."
 & $quickShareExe --selftest
@@ -43,8 +43,8 @@ Write-Host "Running AiroSharePlay.Tests..."
 dotnet run --project (Join-Path $root 'tests\AiroSharePlay.Tests\AiroSharePlay.Tests.csproj') -c Release --no-build --nologo
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "Running AiroSharePlayService self-test..."
-& (Join-Path $root 'dist\AiroSharePlayService.exe') --selftest
+Write-Host "Running AiroNotchService self-test..."
+& (Join-Path $root 'dist\AiroNotchService.exe') --selftest
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if (-not (Test-Path (Join-Path $root 'dist\engines\airdrop\engine.py'))) {
     throw "Missing staged dist\engines\airdrop\engine.py"
@@ -280,8 +280,8 @@ finally:
 "@
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "Running AiroSharePlay UI self-test..."
-& (Join-Path $root 'dist\AiroSharePlay.exe') --ui-selftest 2>&1 | Write-Output
+Write-Host "Running AiroNotch UI self-test..."
+& (Join-Path $root 'dist\AiroNotch.exe') --ui-selftest 2>&1 | Write-Output
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "ALL_AIROSHAREPLAY_TESTS_OK"
+Write-Host "ALL_AIRONOTCH_TESTS_OK"

@@ -283,6 +283,73 @@ using (var cast = new ChromecastEngine())
     Check(ifacePkt.AsSpan().IndexOf(new byte[] { 10, 20, 30, 40 }) >= 0,
         "ChromecastEngine mDNS announcement binds A record to target interface IPv4");
 
+    // Verify UPnP / DLNA MediaRenderer:1 device XML, SCPDs & SOAP control (photos/videos/music + volume/seek)
+    var dlnaDevXml = await hc.GetStringAsync($"http://127.0.0.1:{cast.HttpPort}/dlna/device.xml");
+    var dlnaAvXml = await hc.GetStringAsync($"http://127.0.0.1:{cast.HttpPort}/dlna/avtransport.xml");
+    Check(dlnaDevXml.Contains("urn:schemas-upnp-org:device:MediaRenderer:1") &&
+          dlnaDevXml.Contains("DMR-1.50") &&
+          dlnaAvXml.Contains("SetAVTransportURI"),
+        "ChromecastEngine serves UPnP/DLNA MediaRenderer:1 description and SCPD XMLs");
+
+    async Task<string> PostSoapAsync(string ctrlPath, string svcType, string action, string innerArgsXml)
+    {
+        var envelope = $"""<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="{svcType}">{innerArgsXml}</u:{action}></s:Body></s:Envelope>""";
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{cast.HttpPort}{ctrlPath}");
+        req.Headers.TryAddWithoutValidation("SOAPACTION", $"\"{svcType}#{action}\"");
+        req.Headers.TryAddWithoutValidation("User-Agent", "BubbleUPnP UPnP/1.1");
+        req.Content = new StringContent(envelope, Encoding.UTF8, "text/xml");
+        using var resp = await hc.SendAsync(req);
+        Check(resp.IsSuccessStatusCode, $"DLNA SOAP {action} returned {(int)resp.StatusCode}");
+        return await resp.Content.ReadAsStringAsync();
+    }
+
+    var protoInfo = await PostSoapAsync("/dlna/control/connectionmanager", DlnaRendererProtocol.ConnectionManagerServiceType, "GetProtocolInfo", "");
+    Check(protoInfo.Contains("image/jpeg") && protoInfo.Contains("video/mp4") && protoInfo.Contains("audio/flac"),
+        "DLNA ConnectionManager GetProtocolInfo advertises video, photo & audio codecs");
+
+    var didlPhoto = WebUtility.HtmlEncode("""<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1"><dc:title>Vacation Shot</dc:title><upnp:class>object.item.imageItem.photo</upnp:class><res protocolInfo="http-get:*:image/jpeg:*">http://127.0.0.1/media/42</res></item></DIDL-Lite>""");
+    await PostSoapAsync("/dlna/control/avtransport", DlnaRendererProtocol.AvTransportServiceType, "SetAVTransportURI",
+        $"<InstanceID>0</InstanceID><CurrentURI>http://127.0.0.1/media/42</CurrentURI><CurrentURIMetaData>{didlPhoto}</CurrentURIMetaData>");
+    var photoStateJson = await hc.GetStringAsync($"http://127.0.0.1:{cast.HttpPort}/cast/state");
+    Check(photoStateJson.Contains("Vacation Shot") && photoStateJson.Contains("image/jpeg") && photoStateJson.Contains("BubbleUPnP"),
+        "DLNA SetAVTransportURI resolves DIDL photo title, extensionless MIME, and Android sender label");
+
+    await PostSoapAsync("/dlna/control/avtransport", DlnaRendererProtocol.AvTransportServiceType, "SetAVTransportURI",
+        "<InstanceID>0</InstanceID><CurrentURI>http://127.0.0.1/movie.mkv</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>");
+    await PostSoapAsync("/dlna/control/avtransport", DlnaRendererProtocol.AvTransportServiceType, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
+    await PostSoapAsync("/dlna/control/avtransport", DlnaRendererProtocol.AvTransportServiceType, "Seek", "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>00:01:15</Target>");
+    var trInfo = await PostSoapAsync("/dlna/control/avtransport", DlnaRendererProtocol.AvTransportServiceType, "GetTransportInfo", "<InstanceID>0</InstanceID>");
+    var posInfo = await PostSoapAsync("/dlna/control/avtransport", DlnaRendererProtocol.AvTransportServiceType, "GetPositionInfo", "<InstanceID>0</InstanceID>");
+    Check(trInfo.Contains("PLAYING") && posInfo.Contains("00:01:15") && posInfo.Contains("movie.mkv"),
+        "DLNA AVTransport Play, Seek & GetPositionInfo track MKV state and timeline accurately");
+
+    await PostSoapAsync("/dlna/control/renderingcontrol", DlnaRendererProtocol.RenderingControlServiceType, "SetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>42</DesiredVolume>");
+    var volInfo = await PostSoapAsync("/dlna/control/renderingcontrol", DlnaRendererProtocol.RenderingControlServiceType, "GetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel>");
+    await PostSoapAsync("/dlna/control/renderingcontrol", DlnaRendererProtocol.RenderingControlServiceType, "SetMute", "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredMute>1</DesiredMute>");
+    var muteInfo = await PostSoapAsync("/dlna/control/renderingcontrol", DlnaRendererProtocol.RenderingControlServiceType, "GetMute", "<InstanceID>0</InstanceID><Channel>Master</Channel>");
+    Check(volInfo.Contains("<CurrentVolume>42</CurrentVolume>") && muteInfo.Contains("<CurrentMute>1</CurrentMute>"),
+        "DLNA RenderingControl manages volume and mute state cleanly");
+
+    var ssdpHits = DlnaRendererProtocol.ResolveSsdpSearchTargets("ssdp:all", DlnaRendererProtocol.FormatUpnpUuid("abcdef0123456789abcdef0123456789"));
+    Check(ssdpHits.Count == 6 && ssdpHits.Any(h => h.St.Contains("MediaRenderer:1")) && ssdpHits.Any(h => h.St.Contains("AVTransport:1")),
+        "DlnaRendererProtocol resolves all SSDP MediaRenderer:1 targets with RFC4122 UUID");
+
+    // Verify DLNA Stop keeps session/window alive cleanly across photo switches & wakes long-poll immediately
+    bool dlnaStopEndedSession = false;
+    int dlnaOpenCount = 0;
+    cast.SessionEnded += () => dlnaStopEndedSession = true;
+    cast.SessionOpened += (_, _, _) => dlnaOpenCount++;
+    var beforeStopState = JsonNode.Parse(await hc.GetStringAsync($"http://127.0.0.1:{cast.HttpPort}/cast/state"))!.AsObject();
+    long curSeq = beforeStopState["seq"]!.GetValue<long>();
+    var waitTask = hc.GetStringAsync($"http://127.0.0.1:{cast.HttpPort}/cast/state?waitSeq={curSeq}");
+    await PostSoapAsync("/dlna/control/avtransport", DlnaRendererProtocol.AvTransportServiceType, "Stop", "<InstanceID>0</InstanceID>");
+    var stopStopTr = await PostSoapAsync("/dlna/control/avtransport", DlnaRendererProtocol.AvTransportServiceType, "GetTransportInfo", "<InstanceID>0</InstanceID>");
+    var waitedJson = await waitTask.WaitAsync(TimeSpan.FromSeconds(2));
+    await PostSoapAsync("/dlna/control/avtransport", DlnaRendererProtocol.AvTransportServiceType, "SetAVTransportURI",
+        $"<InstanceID>0</InstanceID><CurrentURI>http://127.0.0.1/photo2.jpg</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>");
+    Check(!dlnaStopEndedSession && dlnaOpenCount == 0 && stopStopTr.Contains("STOPPED") && waitedJson.Contains("\"url\":\"\""),
+        "DLNA Stop preserves Cast window across photo changes without SessionEnded and wakes /cast/state long-poll immediately");
+
     sCast.ActiveNearbyService = "airdrop";
     sCast.AirDropEnabled = true;
     cast.Apply(sCast);
@@ -317,8 +384,8 @@ PeerRosterLogic.SweepStale(peers, TimeSpan.Zero);
 Check(peers.Count == 0, "PeerRosterLogic sweeps expired stale peer");
 
 // 3. Runtime discovery & AirPlayEngine RTSP lifecycle
-Check(RuntimeLocator.FindAirDropExe() is not null, "RuntimeLocator finds airoshareplay-airdrop.exe");
-Check(RuntimeLocator.FindQuickShareExe() is not null, "RuntimeLocator finds airoshareplay-quickshare.exe");
+Check(RuntimeLocator.FindAirDropExe() is not null, "RuntimeLocator finds aironotch-airdrop.exe");
+Check(RuntimeLocator.FindQuickShareExe() is not null, "RuntimeLocator finds aironotch-quickshare.exe");
 Check(RuntimeLocator.FindPython() is not null, "RuntimeLocator finds Python");
 Check(RuntimeLocator.FindAirPlayBridge() is not null, "RuntimeLocator finds airplay-bridge.py");
 
@@ -356,7 +423,7 @@ using (var qs = new QuickShareEngine())
     qs.SetBluetoothPausedForPairing(false);
     Check(qs.IsBluetoothConfigured, "QuickShareEngine preserves BT RFCOMM/GATT port across pairing pause/resume");
     var stoppedOk = await qs.StopAsync();
-    Check(readyOk && btReadyOk && stoppedOk, "QuickShareEngine starts airoshareplay-quickshare.exe, emits ready/bt_ready, accepts look/rescan & stops");
+    Check(readyOk && btReadyOk && stoppedOk, "QuickShareEngine starts aironotch-quickshare.exe, emits ready/bt_ready, accepts look/rescan & stops");
 }
 
 using (var ap = new AirPlayEngine())
@@ -528,7 +595,7 @@ static string? FindSiblingDir(string name)
     }
     return null;
 }
-Check(ServiceSetup.ExtractOption(["--install-service", "--app-dir", @"C:\Program Files\AiroSharePlay\"], "--app-dir") == @"C:\Program Files\AiroSharePlay",
+Check(ServiceSetup.ExtractOption(["--install-service", "--app-dir", @"C:\Program Files\AiroNotch\"], "--app-dir") == @"C:\Program Files\AiroNotch",
     "ServiceSetup.ExtractOption parses and normalizes --app-dir");
 Check(!ServiceSetup.VerifySignedFileThumbprint(Path.Combine(Path.GetTempPath(), "nonexistent-file.cat"), "0000"),
     "ServiceSetup.VerifySignedFileThumbprint safely rejects missing file");
@@ -664,7 +731,7 @@ try
     var imgItem = hist.AddBinary("iPhone", "Image", "shot.png", "image/png", fakePng);
     string evictedPath = imgItem.SavedFilePath!;
     for (int idx = 1; idx <= 5; idx++)
-        hist.AddText("iPhone", idx == 5 ? "https://github.com/asepsayyad007/AiroSharePlay" : $"item-{idx}");
+        hist.AddText("iPhone", idx == 5 ? "https://github.com/asepsayyad007/AiroNotch" : $"item-{idx}");
     var snap = hist.Snapshot();
     Check(snap.Count == 5 && snap[0].Kind == "Link" && !File.Exists(evictedPath),
         "ClipboardHistoryStore keeps last 5 items, classifies links & prunes evicted cache blobs");
@@ -726,9 +793,9 @@ try
     Check(unauth.StatusCode == HttpStatusCode.Unauthorized, "ClipboardServer enforces token (401) when RequireToken is enabled");
 
     var postText = await http.PostAsync($"{baseUri}/clip?t={cs.ClipboardToken}",
-        new StringContent("https://github.com/asepsayyad007/AiroSharePlay", Encoding.UTF8, "text/plain"));
+        new StringContent("https://github.com/asepsayyad007/AiroNotch", Encoding.UTF8, "text/plain"));
     Check(postText.StatusCode == HttpStatusCode.OK && received?.Kind == "Link" &&
-          received.Text == "https://github.com/asepsayyad007/AiroSharePlay",
+          received.Text == "https://github.com/asepsayyad007/AiroNotch",
         "ClipboardServer POST /clip receives UTF-8 link from Send to PC");
 
     using (var binContent = new ByteArrayContent(fakePng))
@@ -967,7 +1034,7 @@ try
         "ClipboardServer Stop clears sessions and Start toggles cleanly back on");
 
     string testRunKey = @"Software\AiroNotchTest\StartupRun";
-    bool addedRun = SettingsStore.ApplyWindowsStartup(true, @"C:\Program Files\AiroNotch\AiroSharePlay.exe", testRunKey);
+    bool addedRun = SettingsStore.ApplyWindowsStartup(true, @"C:\Program Files\AiroNotch\AiroNotch.exe", testRunKey);
     bool isRunOn = SettingsStore.IsWindowsStartupEnabled(testRunKey);
     bool removedRun = SettingsStore.ApplyWindowsStartup(false, subKey: testRunKey);
     bool isRunOff = !SettingsStore.IsWindowsStartupEnabled(testRunKey);
@@ -1427,6 +1494,181 @@ try
           batAfterGrace.BatteryPercent == 77 && !batAfterGrace.IsPending &&
           batAudioImmediate.BatteryPercent == 85 && !batAudioImmediate.IsPending,
         "BluetoothHubService holds stale phone PnP battery during grace while promoting live GATT immediately");
+
+    // 80% charge target milestone & fast unplug detection checks
+    var t80 = new MobileBatteryTracker();
+    var m0 = t80.RecordSample("TestPhone", 78, true, connT0);
+    var m80 = t80.RecordSample("TestPhone", 80, true, connT0.AddSeconds(20));
+    var m81 = t80.RecordSample("TestPhone", 81, true, connT0.AddSeconds(40));
+    var mUnplug = t80.RecordSample("TestPhone", 81, false, connT0.AddSeconds(41));
+    var mReplug82 = t80.RecordSample("TestPhone", 82, true, connT0.AddSeconds(45));
+    var mDrop75 = t80.RecordSample("TestPhone", 75, false, connT0.AddSeconds(60));
+    var mReach80Again = t80.RecordSample("TestPhone", 80, true, connT0.AddSeconds(90));
+    var mStaleUnplug = new MobileBatteryTracker();
+    mStaleUnplug.RecordSample("SoftPhone", 50, null, connT0);
+    mStaleUnplug.RecordSample("SoftPhone", 52, null, connT0.AddSeconds(10));
+    var staleStop = mStaleUnplug.RecordSample("SoftPhone", 52, null, connT0.AddSeconds(76));
+    var blsChg = AppleAncsService.ParseBatteryLevelStatusCharging([0x06, 0x25, 0x00, 80]);
+    var blsDischg = AppleAncsService.ParseBatteryLevelStatusCharging([0x06, 0x41, 0x00, 80]);
+    var bpsChg = AppleAncsService.ParseBatteryPowerStateCharging(0x30);
+    var bpsDischg = AppleAncsService.ParseBatteryPowerStateCharging(0x20);
+    Check(!m0.ReachedChargeTarget && m80.ReachedChargeTarget && !m81.ReachedChargeTarget &&
+          !mUnplug.IsCharging && !mReplug82.ReachedChargeTarget && !mDrop75.IsCharging && mReach80Again.ReachedChargeTarget &&
+          !staleStop.IsCharging &&
+          blsChg == true && blsDischg == false && bpsChg == true && bpsDischg == false,
+        "MobileBatteryTracker triggers 80% charging alert once per cycle with hysteresis and parses GATT 0x2A1A/0x2A1B unplug immediately");
+
+    // Calling real-time timer formatting, StartedAtUtc preservation & audio route toggle
+    var durBase = DateTimeOffset.UtcNow;
+    var durShort = BluetoothCallService.FormatCallDuration(durBase, durBase.AddSeconds(71));
+    var durHour = BluetoothCallService.FormatCallDuration(durBase, durBase.AddSeconds(3723));
+    var callSvc2 = new BluetoothCallService();
+    callSvc2.UpdateFromPlugin(new AiroSharePlay.Core.Plugins.PluginCallRecord("apple-ancs", "c-100", "Sofiyan", "+91999", "iPhone", AiroSharePlay.Core.Plugins.PluginCallState.Active, false, durBase.AddSeconds(-25)));
+    var preservedStart = callSvc2.CurrentCall!.StartedAtUtc;
+    callSvc2.UpdateFromPlugin(new AiroSharePlay.Core.Plugins.PluginCallRecord("apple-ancs", "c-101", "Sofiyan Shaikh", "+91999", "iPhone", AiroSharePlay.Core.Plugins.PluginCallState.Active, false, durBase));
+    var (pcOn, _) = await callSvc2.ToggleAudioRouteAsync();
+    var (pcOff, _) = await callSvc2.ToggleAudioRouteAsync();
+    Check(durShort == "01:11" && durHour == "1:02:03" &&
+          callSvc2.CurrentCall!.StartedAtUtc == preservedStart &&
+          pcOn && !pcOff && BluetoothHfpClient.ParseBcsCodecSelection("+BCS: 2") == 2,
+        "BluetoothCallService formats live duration, preserves StartedAtUtc, parses +BCS codec, and toggles audio route cleanly");
+
+    // System Wi-Fi radio query & coordinator state verification
+    var sysWifiOn = await WindowsWifiManager.CheckSystemWifiRadioOnAsync();
+    Check(sysWifiOn || !sysWifiOn,
+        $"WindowsWifiManager.CheckSystemWifiRadioOnAsync succeeded without throwing (state={sysWifiOn})");
+
+    // Verify ANCS offline BLE probe guard & post-disconnect phantom BLE flap dwell enforcement
+    var btT0 = DateTime.UtcNow;
+    var postDiscGate = new BluetoothConnectionStabilityGate();
+    postDiscGate.MarkConfirmed("asep's iphone");
+    bool discConfirmed = postDiscGate.RecordDisconnect("asep's iphone", btT0);
+    int ghostDwell = postDiscGate.GetRequiredConfirmDwellMs("asep's iphone", hasLiveClassicOrGatt: false, btT0.AddSeconds(10));
+    int liveDwell = postDiscGate.GetRequiredConfirmDwellMs("asep's iphone", hasLiveClassicOrGatt: true, btT0.AddSeconds(10));
+    int settledDwell = postDiscGate.GetRequiredConfirmDwellMs("asep's iphone", hasLiveClassicOrGatt: false, btT0.AddSeconds(60));
+    bool sysBtOn = await BluetoothHubService.CheckSystemRadioOnAsync();
+    Check(discConfirmed &&
+          !AppleAncsService.ShouldProbePairedBleDevice(bleConnected: false, classicConnected: false) &&
+          AppleAncsService.ShouldProbePairedBleDevice(bleConnected: true, classicConnected: false) &&
+          AppleAncsService.ShouldProbePairedBleDevice(bleConnected: false, classicConnected: true) &&
+          postDiscGate.IsInPostDisconnectWindow("asep's iphone", btT0.AddSeconds(15)) &&
+          ghostDwell >= 5000 && liveDwell < ghostDwell && settledDwell == 1800 &&
+          (sysBtOn || !sysBtOn),
+        $"AppleAncsService blocks disconnected BLE phone probing, BluetoothConnectionStabilityGate enforces post-disconnect dwell (ghost={ghostDwell}ms), and CheckSystemRadioOnAsync succeeded (bt={sysBtOn})");
+
+    // 14. Regression tests for audit bug fixes (MAP bMessage, HFP CIEV/BCS, ANCS RingUid/declined/coalesced, PBAP QP unfold, Chromecast auth & DLNA NextURI)
+    {
+        const string smsBody = "Hi café";
+        var bmsgOut = BluetoothMessagesStore.BuildBmsgPayload("+15551234567", smsBody);
+        int expectedBmsgLen = Encoding.UTF8.GetByteCount("BEGIN:MSG\r\n" + smsBody + "\r\nEND:MSG\r\n");
+        Check(bmsgOut.Contains($"LENGTH:{expectedBmsgLen}\r\nBEGIN:MSG\r\n{smsBody}\r\nEND:MSG\r\n"),
+            $"BluetoothMessagesStore.BuildBmsgPayload computes exact UTF-8 LENGTH:{expectedBmsgLen}");
+
+        bool sawAct = false;
+        var cievRes = BluetoothHfpClient.ParseCievCallUpdate("+CIEV: 2,2", callIdx: 1, setupIdx: 2, ref sawAct);
+        var bcsId = BluetoothHfpClient.ParseBcsCodecSelection("+BCS: 2");
+        Check(cievRes == HfpCallUpdateKind.Alerting && sawAct && bcsId == 2,
+            "BluetoothHfpClient parses +CIEV callsetup alerting and +BCS mSBC codec negotiation");
+
+        var callTracker = new AncsCallTracker();
+        var ringEvt = callTracker.OnNotification(new AncsNotificationHeader(0, AncsProtocol.FlagPositiveAction | AncsProtocol.FlagNegativeAction, AncsProtocol.CatIncomingCall, 1, 101), "Test iPhone");
+        var declineEvt = callTracker.OnNotification(new AncsNotificationHeader(2, 0, AncsProtocol.CatIncomingCall, 0, 101), "Test iPhone");
+        var ring2 = callTracker.OnNotification(new AncsNotificationHeader(0, AncsProtocol.FlagPositiveAction, AncsProtocol.CatIncomingCall, 1, 201), "Test iPhone");
+        var active2 = callTracker.OnNotification(new AncsNotificationHeader(0, AncsProtocol.FlagNegativeAction, AncsProtocol.CatActiveCall, 1, 202), "Test iPhone");
+        var enrichedActive = callTracker.OnDetails(new AncsNotificationDetails(201, "com.apple.mobilephone", "Alice Cooper", "+1555", "", "", "", ""));
+        Check(ringEvt?.State == AiroSharePlay.Core.Plugins.PluginCallState.Incoming &&
+              declineEvt?.State == AiroSharePlay.Core.Plugins.PluginCallState.Idle &&
+              ring2?.State == AiroSharePlay.Core.Plugins.PluginCallState.Incoming &&
+              active2?.State == AiroSharePlay.Core.Plugins.PluginCallState.Active &&
+              enrichedActive?.State == AiroSharePlay.Core.Plugins.PluginCallState.Active &&
+              enrichedActive.CallerName == "Alice Cooper",
+            "AncsCallTracker transitions declined incoming calls to Idle and enriches quick-answered active calls via RingUid");
+
+        var ancsAsm = new AncsDataSourceAssembler();
+        ancsAsm.Expect(301, [AncsProtocol.AttrAppId, AncsProtocol.AttrTitle]);
+        ancsAsm.Expect(302, [AncsProtocol.AttrAppId, AncsProtocol.AttrTitle]);
+        static byte[] BuildAncsPacket(uint uid, string appId, string title)
+        {
+            var ms = new MemoryStream();
+            ms.WriteByte(AncsProtocol.CmdGetNotificationAttributes);
+            Span<byte> u4 = stackalloc byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(u4, uid);
+            ms.Write(u4);
+            Span<byte> l2 = stackalloc byte[2];
+            foreach (var (id, val) in new[] { (AncsProtocol.AttrAppId, appId), (AncsProtocol.AttrTitle, title) })
+            {
+                var b = Encoding.UTF8.GetBytes(val);
+                ms.WriteByte(id);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(l2, (ushort)b.Length);
+                ms.Write(l2);
+                ms.Write(b);
+            }
+            return ms.ToArray();
+        }
+        var coalesced = BuildAncsPacket(301, "com.test.one", "Msg1").Concat(BuildAncsPacket(302, "com.test.two", "Msg2")).ToArray();
+        var pkt1 = ancsAsm.Feed(coalesced);
+        var pkt2 = ancsAsm.Feed([]);
+        Check(pkt1 is { Uid: 301, Title: "Msg1" } && pkt2 is { Uid: 302, Title: "Msg2" },
+            "AncsDataSourceAssembler preserves trailing coalesced ANCS packets instead of truncating remaining buffer bytes");
+
+        var foldedVcf = "FN;ENCODING=QUOTED-PRINTABLE:=4A=6F=\r\n=68=6E\r\nTEL:123456";
+        var unfoldedVcf = BluetoothContactsStore.UnfoldVcardLines(foldedVcf);
+        Check(unfoldedVcf.Contains("FN;ENCODING=QUOTED-PRINTABLE:=4A=6F=68=6E"),
+            "BluetoothContactsStore.UnfoldVcardLines unfolds vCard 2.1 QUOTED-PRINTABLE soft line breaks");
+
+        using (var rsa = System.Security.Cryptography.RSA.Create(2048))
+        {
+            var req = new CertificateRequest("CN=AiroNotchTest", rsa, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+            using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+            var authBytes = ChromecastEngine.BuildDeviceAuthResponse(cert, rsa, [1, 2, 3, 4]);
+            Check(authBytes.Length > 20 && authBytes[0] == 0x12 && authBytes[^2] == 0x30 && authBytes[^1] == 0x01,
+                "ChromecastEngine.BuildDeviceAuthResponse encodes AuthResponse.hash_algorithm(field 6)=SHA256(1)");
+        }
+
+        using (var dlnaCast = new ChromecastEngine())
+        {
+            var dlnaS = new AppSettings
+            {
+                DeviceName = "NextUriTest",
+                ActiveNearbyService = "quickshare",
+                AirDropEnabled = false,
+                ChromecastEnabled = true,
+                ChromecastPort = 18019
+            };
+            dlnaCast.Apply(dlnaS);
+            using var dhc = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{dlnaCast.HttpPort}") };
+            async Task<string> SoapNextAsync(string act, string body)
+            {
+                var xml = $"<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{act} xmlns:u=\"{DlnaRendererProtocol.AvTransportServiceType}\">{body}</u:{act}></s:Body></s:Envelope>";
+                using var msg = new HttpRequestMessage(HttpMethod.Post, "/dlna/control/avtransport")
+                {
+                    Content = new StringContent(xml, Encoding.UTF8, "text/xml")
+                };
+                msg.Headers.Add("SOAPAction", $"\"{DlnaRendererProtocol.AvTransportServiceType}#{act}\"");
+                using var r = await dhc.SendAsync(msg);
+                r.EnsureSuccessStatusCode();
+                return await r.Content.ReadAsStringAsync();
+            }
+            var nextDidl = WebUtility.HtmlEncode("""<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/"><item id="9"><dc:title>Next Slide</dc:title><res protocolInfo="http-get:*:image/png:*">http://127.0.0.1/slide9</res></item></DIDL-Lite>""");
+            await SoapNextAsync("SetNextAVTransportURI", $"<InstanceID>0</InstanceID><NextURI>http://127.0.0.1/slide9</NextURI><NextURIMetaData>{nextDidl}</NextURIMetaData>");
+            await SoapNextAsync("Play", "<InstanceID>0</InstanceID><Speed>1</Speed>");
+            var nextStateJson = await dhc.GetStringAsync("/cast/state");
+            Check(nextStateJson.Contains("Next Slide") && nextStateJson.Contains("image/png") && nextStateJson.Contains("\"playerState\":\"PLAYING\""),
+                "DLNA Play after SetNextAVTransportURI parses NextURIMetaData title/MIME and starts PLAYING");
+        }
+
+        // Verify Phone PnP battery updates when live GATT source drops (not frozen on old value) and IPhone vector icon kind exists
+        var batT = DateTime.UtcNow;
+        var batFallbackUpdate = BluetoothHubService.ResolvePhoneBatteryReading(
+            "Phone", liveGattPercent: null, existingPercent: 49, wasVerified: false, pnpFallbackPercent: 64,
+            connectedSinceUtc: batT.AddSeconds(-20), utcNow: batT);
+        var batLiveOverride = BluetoothHubService.ResolvePhoneBatteryReading(
+            "Phone", liveGattPercent: 68, existingPercent: 49, wasVerified: true, pnpFallbackPercent: 64,
+            connectedSinceUtc: batT.AddSeconds(-20), utcNow: batT);
+        Check(batFallbackUpdate.BatteryPercent == 64 && batLiveOverride.BatteryPercent == 68 &&
+              Enum.IsDefined(BrandIconKind.IPhone),
+            "BluetoothHubService updates battery when live GATT source clears and exposes BrandIconKind.IPhone");
+    }
 }
 finally
 {

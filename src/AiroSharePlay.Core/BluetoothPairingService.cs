@@ -52,6 +52,7 @@ public sealed class BluetoothPairingService : IDisposable
     static readonly Guid HfpServiceClassGuid = new("0000111E-0000-1000-8000-00805F9B34FB");
     static readonly Guid HfpAgServiceClassGuid = new("0000111F-0000-1000-8000-00805F9B34FB");
     static readonly Guid PbapPseServiceClassGuid = new("0000112F-0000-1000-8000-00805F9B34FB");
+    static readonly Guid AudioSourceServiceClassGuid = new("0000110A-0000-1000-8000-00805F9B34FB");
     static readonly Guid A2dpSinkServiceClassGuid = new("0000110B-0000-1000-8000-00805F9B34FB");
 
     readonly object _gate = new();
@@ -316,35 +317,38 @@ public sealed class BluetoothPairingService : IDisposable
                string.Equals(a, b, StringComparison.Ordinal);
     }
 
-    public static async Task<(bool PairedFound, string ResolvedName)> TryAutoConnectProfilesAsync(
+    public static async Task<(bool PairedFound, bool DeviceReachable, string ResolvedName)> TryAutoConnectProfilesAsync(
         BtPairingTarget target, CancellationToken ct)
     {
         var devInfo = await ResolveDeviceInfoAsync(target, ct).ConfigureAwait(false);
         if (devInfo is null || !devInfo.Pairing.IsPaired)
-            return (false, target.Name);
+            return (false, false, target.Name);
 
         var resolvedName = string.IsNullOrWhiteSpace(devInfo.Name) ? target.Name : devInfo.Name.Trim();
         await RequestDeviceAccessAsync(devInfo.Id, ct).ConfigureAwait(false);
 
-        using (var profCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
-        {
-            profCts.CancelAfter(TimeSpan.FromSeconds(10));
-            await ConnectDeviceProfilesAsync(devInfo.Id, target with { Id = devInfo.Id, Name = resolvedName, IsPaired = true }, profCts.Token)
-                .ConfigureAwait(false);
-        }
+        using var profCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        profCts.CancelAfter(TimeSpan.FromSeconds(8));
 
-        if (!ct.IsCancellationRequested)
-            await WakeMatchingBleProfilesAsync(resolvedName, target.BluetoothAddress, ct).ConfigureAwait(false);
+        var classicTask = ConnectDeviceProfilesAsync(
+            devInfo.Id,
+            target with { Id = devInfo.Id, Name = resolvedName, IsPaired = true },
+            profCts.Token);
+        var bleTask = (target.IsBle || string.Equals(target.Kind, "Phone", StringComparison.OrdinalIgnoreCase))
+            ? WakeMatchingBleProfilesAsync(resolvedName, target.BluetoothAddress, profCts.Token)
+            : Task.FromResult(false);
 
-        return (true, resolvedName);
+        await Task.WhenAll(classicTask, bleTask).ConfigureAwait(false);
+        bool reachable = (await classicTask.ConfigureAwait(false)) || (await bleTask.ConfigureAwait(false));
+        return (true, reachable, resolvedName);
     }
 
-    static async Task WakeMatchingBleProfilesAsync(string deviceName, ulong classicOrKnownAddr, CancellationToken ct)
+    static async Task<bool> WakeMatchingBleProfilesAsync(string deviceName, ulong classicOrKnownAddr, CancellationToken ct)
     {
         try
         {
             using var leCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            leCts.CancelAfter(TimeSpan.FromSeconds(4));
+            leCts.CancelAfter(TimeSpan.FromSeconds(4.5));
 
             var bleList = await DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true))
                 .AsTask(leCts.Token).ConfigureAwait(false);
@@ -355,10 +359,17 @@ public sealed class BluetoothPairingService : IDisposable
                 {
                     using var le = await BluetoothLEDevice.FromIdAsync(bleInfo.Id).AsTask(leCts.Token).ConfigureAwait(false);
                     if (le is null) continue;
-                    using var session = await GattSession.FromDeviceIdAsync(le.BluetoothDeviceId).AsTask(leCts.Token).ConfigureAwait(false);
-                    if (session is not null) session.MaintainConnection = true;
-                    _ = await le.GetGattServicesAsync(BluetoothCacheMode.Uncached).AsTask(leCts.Token).ConfigureAwait(false);
-                    return;
+                    try { await le.RequestAccessAsync().AsTask(leCts.Token).ConfigureAwait(false); } catch { }
+                    var gs = await le.GetGattServicesAsync(BluetoothCacheMode.Uncached).AsTask(leCts.Token).ConfigureAwait(false);
+                    if (gs.Status == GattCommunicationStatus.Success && gs.Services.Count > 0)
+                    {
+                        using var session = await GattSession.FromDeviceIdAsync(le.BluetoothDeviceId).AsTask(leCts.Token).ConfigureAwait(false);
+                        if (session is not null) session.MaintainConnection = true;
+                        AppLogger.Write("bluetooth", $"PC-initiated BLE GATT wake succeeded for {deviceName} ({gs.Services.Count} services)");
+                        return true;
+                    }
+                    if (le.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                        return true;
                 }
                 catch { }
             }
@@ -367,10 +378,14 @@ public sealed class BluetoothPairingService : IDisposable
             {
                 using var le = await BluetoothLEDevice.FromBluetoothAddressAsync(classicOrKnownAddr).AsTask(leCts.Token).ConfigureAwait(false);
                 if (le is not null)
-                    _ = await le.GetGattServicesAsync(BluetoothCacheMode.Uncached).AsTask(leCts.Token).ConfigureAwait(false);
+                {
+                    var gs = await le.GetGattServicesAsync(BluetoothCacheMode.Uncached).AsTask(leCts.Token).ConfigureAwait(false);
+                    return gs.Status == GattCommunicationStatus.Success && gs.Services.Count > 0;
+                }
             }
         }
         catch { }
+        return false;
     }
 
     static async Task UnpairAllMatchingAsync(DeviceInformation primary, BtPairingTarget target, CancellationToken ct)
@@ -593,9 +608,10 @@ public sealed class BluetoothPairingService : IDisposable
         catch { }
     }
 
-    static async Task ConnectDeviceProfilesAsync(string deviceId, BtPairingTarget target, CancellationToken ct)
+    static async Task<bool> ConnectDeviceProfilesAsync(string deviceId, BtPairingTarget target, CancellationToken ct)
     {
         ulong addr = target.BluetoothAddress;
+        bool reachable = false;
         static async Task WithStepTimeout(Func<CancellationToken, Task> op, int ms, CancellationToken parentCt)
         {
             using var step = CancellationTokenSource.CreateLinkedTokenSource(parentCt);
@@ -611,6 +627,8 @@ public sealed class BluetoothPairingService : IDisposable
                 if (le is not null)
                 {
                     if (addr == 0) addr = le.BluetoothAddress;
+                    if (le.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                        reachable = true;
                     await le.RequestAccessAsync().AsTask(t).ConfigureAwait(false);
                 }
             }
@@ -620,10 +638,12 @@ public sealed class BluetoothPairingService : IDisposable
                 if (cl is not null)
                 {
                     if (addr == 0) addr = cl.BluetoothAddress;
+                    if (cl.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                        reachable = true;
                     await cl.RequestAccessAsync().AsTask(t).ConfigureAwait(false);
                 }
             }
-        }, 2500, ct).ConfigureAwait(false);
+        }, 2000, ct).ConfigureAwait(false);
 
         if (addr == 0 && !string.IsNullOrWhiteSpace(target.Name) && !ct.IsCancellationRequested)
         {
@@ -635,29 +655,46 @@ public sealed class BluetoothPairingService : IDisposable
                 if (match is not null)
                 {
                     using var cl = await BluetoothDevice.FromIdAsync(match.Id).AsTask(t).ConfigureAwait(false);
-                    if (cl is not null) addr = cl.BluetoothAddress;
+                    if (cl is not null)
+                    {
+                        addr = cl.BluetoothAddress;
+                        if (cl.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                            reachable = true;
+                    }
                 }
-            }, 2500, ct).ConfigureAwait(false);
+            }, 2000, ct).ConfigureAwait(false);
         }
 
         if (addr != 0 && !ct.IsCancellationRequested)
         {
-            // Force active Classic BR/EDR ACL paging via uncached RFCOMM discovery + socket handshake
-            // so the mobile phone connects cleanly when initiated from the PC side.
+            if (string.Equals(target.Kind, "Phone", StringComparison.OrdinalIgnoreCase))
+            {
+                EnableClassicService(addr, HfpAgServiceClassGuid);
+                EnableClassicService(addr, AudioSourceServiceClassGuid);
+                EnableClassicService(addr, PbapPseServiceClassGuid);
+            }
+            else
+            {
+                EnableClassicService(addr, HfpServiceClassGuid);
+                EnableClassicService(addr, A2dpSinkServiceClassGuid);
+            }
+
+            // Force active Classic BR/EDR ACL paging using Cached RFCOMM endpoints FIRST (<50ms)
+            // so we page immediately without blocking 4.5s on uncached SDP first.
             await WithStepTimeout(async t =>
             {
                 using var cl = await BluetoothDevice.FromBluetoothAddressAsync(addr).AsTask(t).ConfigureAwait(false);
                 if (cl is null) return;
+                if (cl.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                {
+                    reachable = true;
+                    return;
+                }
                 await cl.RequestAccessAsync().AsTask(t).ConfigureAwait(false);
 
-                var r = await cl.GetRfcommServicesAsync(BluetoothCacheMode.Uncached).AsTask(t).ConfigureAwait(false);
+                var r = await cl.GetRfcommServicesAsync(BluetoothCacheMode.Cached).AsTask(t).ConfigureAwait(false);
                 if (r.Services.Count == 0)
-                    r = await cl.GetRfcommServicesAsync(BluetoothCacheMode.Cached).AsTask(t).ConfigureAwait(false);
-
-                foreach (var svc in r.Services.Take(5))
-                {
-                    try { await svc.RequestAccessAsync().AsTask(t).ConfigureAwait(false); } catch { }
-                }
+                    r = await cl.GetRfcommServicesAsync(BluetoothCacheMode.Uncached).AsTask(t).ConfigureAwait(false);
 
                 var wakeSvc =
                     r.Services.FirstOrDefault(s => s.ServiceId.Uuid == HfpAgServiceClassGuid) ??
@@ -665,17 +702,25 @@ public sealed class BluetoothPairingService : IDisposable
                     r.Services.FirstOrDefault(s => s.ServiceId.Uuid == HfpServiceClassGuid) ??
                     r.Services.FirstOrDefault();
 
-                if (wakeSvc is not null && cl.ConnectionStatus != BluetoothConnectionStatus.Connected)
+                if (wakeSvc is not null)
                 {
+                    try { await wakeSvc.RequestAccessAsync().AsTask(t).ConfigureAwait(false); } catch { }
+                    if (cl.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                    {
+                        reachable = true;
+                        return;
+                    }
+
                     using var sock = new StreamSocket();
                     try
                     {
                         using var connCts = CancellationTokenSource.CreateLinkedTokenSource(t);
-                        connCts.CancelAfter(TimeSpan.FromSeconds(4));
+                        connCts.CancelAfter(TimeSpan.FromSeconds(3.5));
                         await sock.ConnectAsync(
                             wakeSvc.ConnectionHostName,
                             wakeSvc.ConnectionServiceName,
                             SocketProtectionLevel.BluetoothEncryptionWithAuthentication).AsTask(connCts.Token).ConfigureAwait(false);
+                        reachable = true;
                         AppLogger.Write("bluetooth", $"PC-initiated RFCOMM wake succeeded for {target.Name} ({wakeSvc.ServiceId.Uuid})");
                         if (wakeSvc.ServiceId.Uuid == HfpAgServiceClassGuid)
                         {
@@ -683,7 +728,7 @@ public sealed class BluetoothPairingService : IDisposable
                             var outS = sock.OutputStream.AsStreamForWrite();
                             await outS.WriteAsync(at, connCts.Token).ConfigureAwait(false);
                             await outS.FlushAsync(connCts.Token).ConfigureAwait(false);
-                            await Task.Delay(150, connCts.Token).ConfigureAwait(false);
+                            await Task.Delay(180, connCts.Token).ConfigureAwait(false);
                         }
                     }
                     catch (Exception ex)
@@ -691,11 +736,38 @@ public sealed class BluetoothPairingService : IDisposable
                         AppLogger.Write("bluetooth", $"PC-initiated RFCOMM wake note ({target.Name}): {ex.Message}");
                     }
                 }
-            }, 6500, ct).ConfigureAwait(false);
+            }, 5200, ct).ConfigureAwait(false);
 
-            EnableClassicService(addr, HfpServiceClassGuid);
-            EnableClassicService(addr, A2dpSinkServiceClassGuid);
+            // Second fallback for Phones/Audio: trigger Windows AudioPlaybackConnection (A2DP Sink) with strict 3s cap
+            if (!reachable && !ct.IsCancellationRequested)
+            {
+                await WithStepTimeout(async t =>
+                {
+                    var sel = Windows.Media.Audio.AudioPlaybackConnection.GetDeviceSelector();
+                    var list = await DeviceInformation.FindAllAsync(sel).AsTask(t).ConfigureAwait(false);
+                    var macHex = addr.ToString("X12");
+                    var endpoint = list?.FirstOrDefault(d =>
+                        (d.Id ?? "").Replace(":", "", StringComparison.Ordinal).Contains(macHex, StringComparison.OrdinalIgnoreCase) ||
+                        MatchesPairedName(d.Name, target.Name));
+                    if (endpoint is null) return;
+                    using var a2dp = Windows.Media.Audio.AudioPlaybackConnection.TryCreateFromId(endpoint.Id);
+                    if (a2dp is null) return;
+                    await a2dp.StartAsync().AsTask(t).ConfigureAwait(false);
+                    var openTask = a2dp.OpenAsync().AsTask(t);
+                    var done = await Task.WhenAny(openTask, Task.Delay(2800, t)).ConfigureAwait(false);
+                    if (done == openTask)
+                    {
+                        var openRes = await openTask.ConfigureAwait(false);
+                        if (openRes.Status == Windows.Media.Audio.AudioPlaybackConnectionOpenResultStatus.Success)
+                        {
+                            reachable = true;
+                            AppLogger.Write("bluetooth", $"PC-initiated A2DP AudioPlaybackConnection wake succeeded for {target.Name}");
+                        }
+                    }
+                }, 3600, ct).ConfigureAwait(false);
+            }
         }
+        return reachable;
     }
 
     static void EnableClassicService(ulong btAddress, Guid serviceGuid)

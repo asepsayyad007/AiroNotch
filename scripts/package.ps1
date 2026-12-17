@@ -53,8 +53,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path (Join-Path $env:USERPROFILE '
 }
 & cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$rustExe = Join-Path $root 'src\engines\rust\target\release\airoshareplay-airdrop.exe'
-$quickShareExe = Join-Path $root 'src\engines\rust\target\release\airoshareplay-quickshare.exe'
+$rustExe = Join-Path $root 'src\engines\rust\target\release\aironotch-airdrop.exe'
+$quickShareExe = Join-Path $root 'src\engines\rust\target\release\aironotch-quickshare.exe'
 if (-not (Test-Path $rustExe)) { throw "Missing compiled Rust binary: $rustExe" }
 if (-not (Test-Path $quickShareExe)) { throw "Missing compiled Rust binary: $quickShareExe" }
 
@@ -67,9 +67,9 @@ foreach ($eng in @('airplay', 'airdrop', 'scripts', 'plugins')) {
         Remove-Item -Path (Join-Path $dstEng '__pycache__') -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-Copy-Item -LiteralPath $rustExe -Destination (Join-Path $stageDir 'engines\airdrop\airoshareplay-airdrop.exe') -Force
+Copy-Item -LiteralPath $rustExe -Destination (Join-Path $stageDir 'engines\airdrop\aironotch-airdrop.exe') -Force
 New-Item -ItemType Directory -Force (Join-Path $stageDir 'engines\quickshare') | Out-Null
-Copy-Item -LiteralPath $quickShareExe -Destination (Join-Path $stageDir 'engines\quickshare\airoshareplay-quickshare.exe') -Force
+Copy-Item -LiteralPath $quickShareExe -Destination (Join-Path $stageDir 'engines\quickshare\aironotch-quickshare.exe') -Force
 
 $rtDir = Join-Path $root 'runtime'
 foreach ($sub in @('python', 'pydeps', 'awdl', 'driver', 'radio', 'tap')) {
@@ -139,7 +139,7 @@ function Build-StubExe {
         @'
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.0.0.0" name="AiroSharePlay.Setup"/>
+  <assemblyIdentity version="1.0.0.0" name="AiroNotch.Setup"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
@@ -175,12 +175,14 @@ if (Test-Path $portWork) { Remove-Item -LiteralPath $portWork -Recurse -Force }
 New-Item -ItemType Directory -Force $portWork | Out-Null
 $portCs = @'
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("AiroNotch Portable")]
 [assembly: AssemblyDescription("Dynamic Notch Hub for Windows (Portable)")]
@@ -203,25 +205,26 @@ internal static class PortableLauncher
                 if (stream == null) throw new InvalidOperationException("Application package payload is missing.");
                 var dest = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "AiroSharePlay",
+                    "AiroNotch",
                     "portable-__TAG__");
-                var exePath = Path.Combine(dest, "AiroSharePlay.exe");
+                var exePath = Path.Combine(dest, "AiroNotch.exe");
                 var stampPath = Path.Combine(dest, ".stamp");
                 var expectedStamp = stream.Length + ":" + selfTicks;
                 var currentStamp = File.Exists(stampPath) ? File.ReadAllText(stampPath).Trim() : "";
 
-                if (!File.Exists(exePath) || currentStamp != expectedStamp)
+                bool freshExtract = !File.Exists(exePath) || currentStamp != expectedStamp;
+                if (freshExtract)
                 {
                     try { if (File.Exists(stampPath)) File.Delete(stampPath); } catch { }
                     var destPrefix = Path.GetFullPath(dest) + Path.DirectorySeparatorChar;
-                    foreach (var pName in new[] { "AiroSharePlay", "AiroSharePlayService", "airoshareplay-airdrop", "airoshareplay-quickshare", "python", "awdld" })
+                    foreach (var pName in new[] { "AiroNotch", "AiroNotchService", "AiroSharePlay", "AiroSharePlayService", "aironotch-airdrop", "aironotch-quickshare", "airoshareplay-airdrop", "airoshareplay-quickshare", "python", "awdld" })
                     {
                         foreach (var running in Process.GetProcessesByName(pName))
                         {
                             try
                             {
                                 var pPath = running.MainModule != null ? running.MainModule.FileName : "";
-                                if (pName == "AiroSharePlay" || (!string.IsNullOrEmpty(pPath) && pPath.StartsWith(destPrefix, StringComparison.OrdinalIgnoreCase)))
+                                if (pName == "AiroNotch" || pName == "AiroSharePlay" || (!string.IsNullOrEmpty(pPath) && pPath.StartsWith(destPrefix, StringComparison.OrdinalIgnoreCase)))
                                 {
                                     running.Kill();
                                     running.WaitForExit(3000);
@@ -258,8 +261,32 @@ internal static class PortableLauncher
                     File.WriteAllText(stampPath, expectedStamp);
                 }
 
-                var argLine = string.Join(" ", Array.ConvertAll(args, a => a.IndexOf(' ') >= 0 ? "\"" + a + "\"" : a));
                 var hasArgs = args.Length > 0;
+                if (!hasArgs)
+                {
+                    var svcExe = Path.Combine(dest, "AiroNotchService.exe");
+                    if (File.Exists(svcExe) && NeedsPortableServiceSetup(freshExtract))
+                    {
+                        try
+                        {
+                            using (var svcProc = Process.Start(new ProcessStartInfo
+                            {
+                                FileName = svcExe,
+                                Arguments = "--install-service --app-dir \"" + dest + "\"",
+                                WorkingDirectory = dest,
+                                UseShellExecute = true,
+                                Verb = "runas",
+                                WindowStyle = ProcessWindowStyle.Hidden
+                            }))
+                            {
+                                if (svcProc != null) svcProc.WaitForExit(120000);
+                            }
+                        }
+                        catch (Win32Exception) { }
+                    }
+                }
+
+                var argLine = string.Join(" ", Array.ConvertAll(args, a => a.IndexOf(' ') >= 0 ? "\"" + a + "\"" : a));
                 var psi = new ProcessStartInfo
                 {
                     FileName = exePath,
@@ -282,10 +309,31 @@ internal static class PortableLauncher
             var headless = !Environment.UserInteractive || Array.Exists(args, a => a.Equals("--ui-selftest", StringComparison.OrdinalIgnoreCase) || a.Equals("/silent", StringComparison.OrdinalIgnoreCase));
             if (!headless)
             {
-                MessageBox.Show("Failed to start AiroSharePlay Portable:\n" + ex.Message, "AiroSharePlay Portable", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("Failed to start AiroNotch Portable:\n" + ex.Message, "AiroNotch Portable", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             return 1;
         }
+    }
+
+    static bool NeedsPortableServiceSetup(bool freshExtract)
+    {
+        try
+        {
+            using (var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\AiroNotchService"))
+            {
+                if (key == null) return true;
+                var img = (key.GetValue("ImagePath") as string ?? "").Trim().Trim('"');
+                if (string.IsNullOrEmpty(img) || !File.Exists(img)) return true;
+                var svcDir = Path.GetDirectoryName(img) ?? "";
+                if (!File.Exists(Path.Combine(svcDir, "hostfxr.dll")) || !File.Exists(Path.Combine(svcDir, "AiroSharePlay.Core.dll")))
+                    return true;
+                var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                if (!string.IsNullOrEmpty(pf) && img.StartsWith(pf, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                return freshExtract;
+            }
+        }
+        catch { return true; }
     }
 }
 '@.Replace('__TAG__', $tag).Replace('__VER__', $verNum)
@@ -309,18 +357,18 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("AiroSharePlay Setup")]
-[assembly: AssemblyDescription("Installer for AiroSharePlay (AirDrop & AirPlay for Windows)")]
-[assembly: AssemblyCompany("AiroSharePlay")]
-[assembly: AssemblyProduct("AiroSharePlay")]
+[assembly: AssemblyTitle("AiroNotch Setup")]
+[assembly: AssemblyDescription("Installer for AiroNotch (Dynamic Notch Hub for Windows)")]
+[assembly: AssemblyCompany("AiroNotch")]
+[assembly: AssemblyProduct("AiroNotch")]
 [assembly: AssemblyVersion("__VER__.0")]
 [assembly: AssemblyFileVersion("__VER__.0")]
 
 internal static class SetupApp
 {
-    internal const string AppName = "AiroSharePlay";
+    internal const string AppName = "AiroNotch";
     internal const string AppVersion = "__VER__";
-    internal const string RegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AiroSharePlay";
+    internal const string RegPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AiroNotch";
 
     [STAThread]
     private static int Main(string[] args)
@@ -362,9 +410,10 @@ internal static class SetupApp
 
     internal static void StopRunningInstances()
     {
+        RunExe("sc.exe", "stop AiroNotchService");
         RunExe("sc.exe", "stop AiroSharePlayService");
         RunExe("sc.exe", "stop NekoDropService");
-        foreach (var procName in new[] { "AiroSharePlay", "AiroSharePlayService", "airoshareplay-airdrop", "airoshareplay-quickshare", "nekodrop", "NekoDropService", "awdld" })
+        foreach (var procName in new[] { "AiroNotch", "AiroNotchService", "AiroSharePlay", "AiroSharePlayService", "aironotch-airdrop", "aironotch-quickshare", "airoshareplay-airdrop", "airoshareplay-quickshare", "nekodrop", "NekoDropService", "awdld" })
         {
             foreach (var p in Process.GetProcessesByName(procName))
             {
@@ -410,8 +459,8 @@ internal static class SetupApp
             }
         }
 
-        var exePath = Path.Combine(targetDir, "AiroSharePlay.exe");
-        var svcExe = Path.Combine(targetDir, "AiroSharePlayService.exe");
+        var exePath = Path.Combine(targetDir, "AiroNotch.exe");
+        var svcExe = Path.Combine(targetDir, "AiroNotchService.exe");
         var uninstExe = Path.Combine(targetDir, "Uninstall.exe");
         try
         {
@@ -425,7 +474,7 @@ internal static class SetupApp
         {
             if (progress != null) progress(70, "Installing built-in AirDrop service, driver & TAP adapter...");
             int svcRc = RunExe(svcExe, "--install-service --app-dir \"" + targetDir + "\"", 60000);
-            if (svcRc != 0) throw new InvalidOperationException("Failed to install AiroSharePlayService / AWDL driver (exit code " + svcRc + ").");
+            if (svcRc != 0) throw new InvalidOperationException("Failed to install AiroNotchService / AWDL driver (exit code " + svcRc + ").");
         }
         else if (!airDropSupported)
         {
@@ -436,45 +485,54 @@ internal static class SetupApp
         {
             if (progress != null) progress(82, "Configuring Windows Firewall for AirPlay, Clipboard & mDNS...");
             RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay AirPlay TCP\"");
-            RunNetsh("advfirewall firewall add rule name=\"AiroSharePlay AirPlay TCP\" dir=in action=allow protocol=TCP localport=7000-7010 profile=any");
+            RunNetsh("advfirewall firewall delete rule name=\"AiroNotch AirPlay TCP\"");
+            RunNetsh("advfirewall firewall add rule name=\"AiroNotch AirPlay TCP\" dir=in action=allow protocol=TCP localport=7000-7010 profile=any");
             RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay AirPlay UDP\"");
-            RunNetsh("advfirewall firewall add rule name=\"AiroSharePlay AirPlay UDP\" dir=in action=allow protocol=UDP localport=7000-7010,5353 profile=any");
+            RunNetsh("advfirewall firewall delete rule name=\"AiroNotch AirPlay UDP\"");
+            RunNetsh("advfirewall firewall add rule name=\"AiroNotch AirPlay UDP\" dir=in action=allow protocol=UDP localport=7000-7010,5353 profile=any");
             RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay Clipboard TCP\"");
-            RunNetsh("advfirewall firewall add rule name=\"AiroSharePlay Clipboard TCP\" dir=in action=allow protocol=TCP localport=47890 profile=any");
+            RunNetsh("advfirewall firewall delete rule name=\"AiroNotch Clipboard TCP\"");
+            RunNetsh("advfirewall firewall add rule name=\"AiroNotch Clipboard TCP\" dir=in action=allow protocol=TCP localport=47890 profile=any");
             RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay Quick Share TCP\"");
-            RunNetsh("advfirewall firewall add rule name=\"AiroSharePlay Quick Share TCP\" dir=in action=allow protocol=TCP localport=49495 profile=any");
+            RunNetsh("advfirewall firewall delete rule name=\"AiroNotch Quick Share TCP\"");
+            RunNetsh("advfirewall firewall add rule name=\"AiroNotch Quick Share TCP\" dir=in action=allow protocol=TCP localport=49495 profile=any");
             RunNetsh("advfirewall firewall delete rule name=all program=\"" + exePath + "\"");
-            RunNetsh("advfirewall firewall add rule name=\"AiroSharePlay App\" dir=in action=allow program=\"" + exePath + "\" enable=yes profile=any");
-            var airDropExe = Path.Combine(targetDir, "engines", "airdrop", "airoshareplay-airdrop.exe");
+            RunNetsh("advfirewall firewall add rule name=\"AiroNotch App\" dir=in action=allow program=\"" + exePath + "\" enable=yes profile=any");
+            var airDropExe = Path.Combine(targetDir, "engines", "airdrop", "aironotch-airdrop.exe");
             if (File.Exists(airDropExe))
             {
                 RunNetsh("advfirewall firewall delete rule name=all program=\"" + airDropExe + "\"");
-                RunNetsh("advfirewall firewall add rule name=\"AiroSharePlay AirDrop Engine\" dir=in action=allow program=\"" + airDropExe + "\" enable=yes profile=any");
+                RunNetsh("advfirewall firewall add rule name=\"AiroNotch AirDrop Engine\" dir=in action=allow program=\"" + airDropExe + "\" enable=yes profile=any");
             }
-            var quickShareExe = Path.Combine(targetDir, "engines", "quickshare", "airoshareplay-quickshare.exe");
+            var quickShareExe = Path.Combine(targetDir, "engines", "quickshare", "aironotch-quickshare.exe");
             if (File.Exists(quickShareExe))
             {
                 RunNetsh("advfirewall firewall delete rule name=all program=\"" + quickShareExe + "\"");
-                RunNetsh("advfirewall firewall add rule name=\"AiroSharePlay Quick Share\" dir=in action=allow program=\"" + quickShareExe + "\" enable=yes profile=any");
+                RunNetsh("advfirewall firewall add rule name=\"AiroNotch Quick Share\" dir=in action=allow program=\"" + quickShareExe + "\" enable=yes profile=any");
             }
         }
 
         if (progress != null) progress(90, "Creating shortcuts and uninstall registration...");
-        var startMenu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "AiroSharePlay.lnk");
+        var oldStartMenu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "AiroSharePlay.lnk");
+        try { if (File.Exists(oldStartMenu)) File.Delete(oldStartMenu); } catch { }
+        var startMenu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "AiroNotch.lnk");
         CreateShortcut(startMenu, exePath, targetDir);
         if (desktopShortcut)
         {
-            var desk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "AiroSharePlay.lnk");
+            var oldDesk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "AiroSharePlay.lnk");
+            try { if (File.Exists(oldDesk)) File.Delete(oldDesk); } catch { }
+            var desk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "AiroNotch.lnk");
             CreateShortcut(desk, exePath, targetDir);
         }
 
+        try { Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AiroSharePlay", false); } catch { }
         using (var key = Registry.LocalMachine.CreateSubKey(RegPath))
         {
             if (key != null)
             {
                 key.SetValue("DisplayName", AppName);
                 key.SetValue("DisplayVersion", AppVersion);
-                key.SetValue("Publisher", "AiroSharePlay");
+                key.SetValue("Publisher", "AiroNotch");
                 key.SetValue("InstallLocation", targetDir);
                 key.SetValue("DisplayIcon", exePath);
                 key.SetValue("UninstallString", "\"" + uninstExe + "\" /uninstall");
@@ -494,8 +552,9 @@ internal static class SetupApp
 
     internal static void DoUninstall(string targetDir, Action<int, string> progress)
     {
-        if (progress != null) progress(15, "Restoring Wi-Fi driver & stopping AiroSharePlay...");
-        var svcExe = Path.Combine(targetDir, "AiroSharePlayService.exe");
+        if (progress != null) progress(15, "Restoring Wi-Fi driver & stopping AiroNotch...");
+        var svcExe = Path.Combine(targetDir, "AiroNotchService.exe");
+        if (!File.Exists(svcExe)) svcExe = Path.Combine(targetDir, "AiroSharePlayService.exe");
         if (File.Exists(svcExe))
         {
             RunExe(svcExe, "--give-back", 25000);
@@ -504,24 +563,30 @@ internal static class SetupApp
         StopRunningInstances();
 
         if (progress != null) progress(50, "Removing firewall rules & shortcuts...");
-        RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay AirPlay TCP\"");
-        RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay AirPlay UDP\"");
-        RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay Clipboard TCP\"");
-        RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay Quick Share TCP\"");
-        RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay App\"");
-        RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay AirDrop Engine\"");
-        RunNetsh("advfirewall firewall delete rule name=\"AiroSharePlay Quick Share\"");
+        foreach (var ruleName in new[]
+        {
+            "AiroNotch AirPlay TCP", "AiroNotch AirPlay UDP", "AiroNotch Clipboard TCP", "AiroNotch Quick Share TCP",
+            "AiroNotch App", "AiroNotch AirDrop Engine", "AiroNotch Quick Share",
+            "AiroSharePlay AirPlay TCP", "AiroSharePlay AirPlay UDP", "AiroSharePlay Clipboard TCP", "AiroSharePlay Quick Share TCP",
+            "AiroSharePlay App", "AiroSharePlay AirDrop Engine", "AiroSharePlay Quick Share",
+        })
+        {
+            RunNetsh("advfirewall firewall delete rule name=\"" + ruleName + "\"");
+        }
 
         foreach (var lnk in new[]
         {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "AiroNotch.lnk"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "AiroNotch.lnk"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "AiroSharePlay.lnk"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "AiroSharePlay.lnk")
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "AiroSharePlay.lnk"),
         })
         {
             try { if (File.Exists(lnk)) File.Delete(lnk); } catch { }
         }
 
         try { Registry.LocalMachine.DeleteSubKeyTree(RegPath, false); } catch { }
+        try { Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AiroSharePlay", false); } catch { }
 
         if (progress != null) progress(78, "Removing installed files...");
         if (Directory.Exists(targetDir))
@@ -538,7 +603,7 @@ internal static class SetupApp
             }
             try { Directory.Delete(targetDir, true); } catch { }
         }
-        if (progress != null) progress(100, "AiroSharePlay has been uninstalled.");
+        if (progress != null) progress(100, "AiroNotch has been uninstalled.");
     }
 
     private static bool CheckAirDropHardwareSupported(string appExePath)
@@ -613,7 +678,7 @@ internal static class SetupApp
             var scType = shortcut.GetType();
             scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { targetExe });
             scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { workingDir });
-            scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "AiroSharePlay - AirDrop and AirPlay for Windows" });
+            scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "AiroNotch - Dynamic Notch Hub for Windows" });
             scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
         }
         catch { }
@@ -660,7 +725,7 @@ internal sealed class SetupForm : Form
         };
         try
         {
-            using (var res = Assembly.GetExecutingAssembly().GetManifestResourceStream("airoshareplay.png"))
+            using (var res = Assembly.GetExecutingAssembly().GetManifestResourceStream("aironotch.png"))
             {
                 if (res != null) logoBox.Image = Image.FromStream(res);
             }
@@ -829,12 +894,12 @@ internal sealed class SetupForm : Form
             _statusLbl.ForeColor = Color.FromArgb(255, 110, 110);
             _actionBtn.Enabled = true;
             _closeBtn.Enabled = true;
-            MessageBox.Show(this, ex.Message, "AiroSharePlay Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, ex.Message, "AiroNotch Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 }
 '@.Replace('__VER__', $verNum)
-Build-StubExe -OutExe $setupExe -WorkDir $setupWork -SourceCode $setupCs -Resources @("$zipPath|payload.zip", "$appPng|airoshareplay.png") -IconPath $appIcon -RequireAdmin
+Build-StubExe -OutExe $setupExe -WorkDir $setupWork -SourceCode $setupCs -Resources @("$zipPath|payload.zip", "$appPng|aironotch.png") -IconPath $appIcon -RequireAdmin
 Remove-Item -LiteralPath $setupWork -Recurse -Force
 
 # Create versionless latest-download aliases for stable GitHub releases/latest/download/* URLs

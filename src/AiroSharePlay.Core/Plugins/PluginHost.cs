@@ -29,9 +29,7 @@ public sealed class PluginHost : IDisposable
 
     public PluginHost(string? userPluginsDir = null, string? dataRootDir = null)
     {
-        var appData = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "AiroSharePlay");
+        var appData = AppLogger.DataDir;
         _userPluginsDir = string.IsNullOrWhiteSpace(userPluginsDir)
             ? Path.Combine(appData, "plugins")
             : userPluginsDir;
@@ -82,6 +80,7 @@ public sealed class PluginHost : IDisposable
                 Path.Combine(root, "engines", "plugins"),
                 Path.Combine(root, "dist", "engines", "plugins"),
                 Path.Combine(root, "src", "engines", "plugins"),
+                Path.Combine(root, "AiroNotch", "src", "engines", "plugins"),
                 Path.Combine(root, "AiroSharePlay", "src", "engines", "plugins")
             })
             {

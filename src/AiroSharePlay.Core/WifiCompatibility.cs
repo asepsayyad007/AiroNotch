@@ -136,7 +136,7 @@ public static partial class WifiCompatibility
         // Realtek supported (On-Demand only)
         ["10EC:C852"] = new("supported-rtl", "Realtek RTL8852CE", WifiSupportLevel.SupportedLimited,
             ModesOnDemandOnly, "Supported (On-Demand AirDrop)",
-            "Windows keeps Wi-Fi normally; AiroSharePlay switches the card only during AirDrop transfers."),
+            "Windows keeps Wi-Fi normally; AiroNotch switches the card only during AirDrop transfers."),
         ["10EC:B852"] = new("supported-rtl", "Realtek RTL8852BE", WifiSupportLevel.SupportedLimited,
             ModesOnDemandOnly + " (Experimental)", "Supported (On-Demand AirDrop, Experimental)",
             "Windows keeps Wi-Fi normally and switches during AirDrop transfers. Note: Bluetooth on this combo card pauses while an AirDrop transfer runs."),
@@ -145,7 +145,7 @@ public static partial class WifiCompatibility
             "Windows keeps Wi-Fi normally and switches during AirDrop transfers. Note: Bluetooth on this combo card pauses while an AirDrop transfer runs."),
         ["10EC:8922"] = new("supported-rtw89", "Realtek RTL8922AE", WifiSupportLevel.SupportedLimited,
             ModesOnDemandOnly + " (Experimental)", "Supported (On-Demand AirDrop, Experimental)",
-            "Windows keeps Wi-Fi normally; AiroSharePlay switches the card only during AirDrop transfers."),
+            "Windows keeps Wi-Fi normally; AiroNotch switches the card only during AirDrop transfers."),
 
         // Realtek unsupported
         ["10EC:8852"] = RealtekUnsupported("Realtek RTL8852AE"),
@@ -424,7 +424,7 @@ public static partial class WifiCompatibility
                 {
                     "8086" => new("intel-other", $"Intel Wi-Fi ({key})", WifiSupportLevel.Unsupported, ModesUnsupported,
                         "Not supported for AirDrop (unported Intel Wi-Fi ID)",
-                        "This Intel Wi-Fi device ID does not have a user-mode firmware/AWDL backend in AiroSharePlay."),
+                        "This Intel Wi-Fi device ID does not have a user-mode firmware/AWDL backend in AiroNotch."),
                     "10EC" or "0BDA" => RealtekUnsupported($"Realtek Wi-Fi ({key})"),
                     "14C3" or "0E8D" or "148F" => MediaTekUnsupported($"MediaTek Wi-Fi ({key})"),
                     "17CB" or "168C" or "0CF3" => QualcommUnsupported($"Qualcomm Wi-Fi ({key})"),

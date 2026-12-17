@@ -15,20 +15,20 @@ namespace NekoDrop.Service;
 /// </summary>
 public static class ServiceSetup
 {
-    public const string ServiceName = "AiroSharePlayService";
-    public const string DisplayName = "AiroSharePlay AirDrop Service";
+    public const string ServiceName = "AiroNotchService";
+    public const string DisplayName = "AiroNotch AirDrop Service";
     const string CertSubject = "CN=nekodrop driver (signed on this PC)";
     const string NetworkClass = "{4D36E972-E325-11CE-BFC1-08002BE10318}";
 
     public static string ProgramDataServiceDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AiroSharePlay", "Service");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AiroNotch", "Service");
 
     static string CreatedTapMarker =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AiroSharePlay", "created-tap.guid");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AiroNotch", "created-tap.guid");
 
     public static int InstallAndStart(string[] args)
     {
-        var rawExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "AiroSharePlayService.exe");
+        var rawExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "AiroNotchService.exe");
         var sourceDir = Path.GetFullPath(Path.GetDirectoryName(rawExe) ?? AppContext.BaseDirectory)
             .TrimEnd(Path.DirectorySeparatorChar);
         var appDir = ExtractOption(args, "--app-dir") ?? sourceDir;
@@ -36,7 +36,7 @@ public static class ServiceSetup
         StopConflictingProcesses();
 
         var serviceDir = ResolveAndStageServiceDir(sourceDir);
-        var serviceExe = Path.Combine(serviceDir, "AiroSharePlayService.exe");
+        var serviceExe = Path.Combine(serviceDir, "AiroNotchService.exe");
 
         var driverDir = Path.Combine(serviceDir, "driver");
         InstallDriverPackage(driverDir);
@@ -50,8 +50,11 @@ public static class ServiceSetup
 
         RunSc("stop NekoDropService");
         RunSc("config NekoDropService start= demand");
+        RunSc("stop AiroSharePlayService");
+        WaitForProcessExit("AiroSharePlayService", 6000);
+        RunSc("delete AiroSharePlayService");
         RunSc($"stop {ServiceName}");
-        WaitForProcessExit("AiroSharePlayService", 12000);
+        WaitForProcessExit("AiroNotchService", 12000);
         RunSc($"delete {ServiceName}");
         Thread.Sleep(600);
 
@@ -65,9 +68,9 @@ public static class ServiceSetup
         }
         if (rc != 0) return rc;
 
-        RunSc($"description {ServiceName} \"Manages Wi-Fi radio, AWDL adapter, and AirDrop service pipe for AiroSharePlay.\"");
+        RunSc($"description {ServiceName} \"Manages Wi-Fi radio, AWDL adapter, and AirDrop service pipe for AiroNotch.\"");
         RunSc($"failure {ServiceName} reset= 86400 actions= restart/5000/restart/30000/\"\"/0");
-        return RunSc($"start {ServiceName}");
+        return RunExe(Path.Combine(Environment.SystemDirectory, "sc.exe"), $"start {ServiceName}", 35000);
     }
 
     public static int Uninstall(string[] args)
@@ -75,8 +78,11 @@ public static class ServiceSetup
         bool skipNekoShared = ServiceExists("NekoDropService");
 
         RunSc($"stop {ServiceName}");
-        WaitForProcessExit("AiroSharePlayService", 6000);
+        WaitForProcessExit("AiroNotchService", 6000);
         RunSc($"delete {ServiceName}");
+        RunSc("stop AiroSharePlayService");
+        WaitForProcessExit("AiroSharePlayService", 4000);
+        RunSc("delete AiroSharePlayService");
 
         RemoveFirewallRules();
 
@@ -150,18 +156,21 @@ public static class ServiceSetup
         var stagingTmp = staged;
         Directory.CreateDirectory(stagingTmp);
 
-        // Copy service binaries
+        // Copy service executable, config manifests, and all runtime/dependency DLLs (required for self-contained builds)
         foreach (var fileName in new[]
         {
-            "AiroSharePlayService.exe",
-            "AiroSharePlayService.dll",
-            "AiroSharePlayService.deps.json",
-            "AiroSharePlayService.runtimeconfig.json",
-            "AiroSharePlay.Core.dll",
+            "AiroNotchService.exe",
+            "AiroNotchService.deps.json",
+            "AiroNotchService.runtimeconfig.json",
         })
         {
             var src = Path.Combine(sourceDir, fileName);
             if (File.Exists(src)) File.Copy(src, Path.Combine(stagingTmp, fileName), overwrite: true);
+        }
+        foreach (var dll in Directory.EnumerateFiles(sourceDir, "*.dll", SearchOption.TopDirectoryOnly))
+        {
+            var dst = Path.Combine(stagingTmp, Path.GetFileName(dll));
+            File.Copy(dll, dst, overwrite: true);
         }
 
         // Copy runtime subdirectories required by AiroSharePlayService
@@ -392,35 +401,36 @@ public static class ServiceSetup
         var netsh = Path.Combine(Environment.SystemDirectory, "netsh.exe");
         RemoveFirewallRules();
 
-        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay AirDrop TCP\" dir=in action=allow protocol=TCP localport=8771-8779,18771-18779,28771-28779 remoteip=fe80::/64 profile=any");
-        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay AirDrop mDNS\" dir=in action=allow protocol=UDP localport=5353 remoteip=fe80::/64 profile=any");
-        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay AirPlay TCP\" dir=in action=allow protocol=TCP localport=7000-7010 profile=any");
-        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay AirPlay UDP\" dir=in action=allow protocol=UDP localport=7000-7010,5353 profile=any");
-        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay Clipboard TCP\" dir=in action=allow protocol=TCP localport=47890 profile=any");
-        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay Quick Share TCP\" dir=in action=allow protocol=TCP localport=49495-49505 profile=any");
-        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay Chromecast TCP\" dir=in action=allow protocol=TCP localport=8008,8009,8010 profile=any");
-        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay SSDP UDP\" dir=in action=allow protocol=UDP localport=1900 profile=any");
-        RunExe(netsh, "advfirewall firewall add rule name=\"AiroSharePlay mDNS UDP\" dir=in action=allow protocol=UDP localport=5353 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroNotch AirDrop TCP\" dir=in action=allow protocol=TCP localport=8771-8779,18771-18779,28771-28779 remoteip=fe80::/64 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroNotch AirDrop mDNS\" dir=in action=allow protocol=UDP localport=5353 remoteip=fe80::/64 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroNotch AirPlay TCP\" dir=in action=allow protocol=TCP localport=7000-7010 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroNotch AirPlay UDP\" dir=in action=allow protocol=UDP localport=7000-7010,5353 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroNotch Clipboard TCP\" dir=in action=allow protocol=TCP localport=47890 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroNotch Quick Share TCP\" dir=in action=allow protocol=TCP localport=49495-49505 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroNotch Chromecast TCP\" dir=in action=allow protocol=TCP localport=8008,8009,8010 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroNotch SSDP UDP\" dir=in action=allow protocol=UDP localport=1900 profile=any");
+        RunExe(netsh, "advfirewall firewall add rule name=\"AiroNotch mDNS UDP\" dir=in action=allow protocol=UDP localport=5353 profile=any");
 
-        var appExe = Path.Combine(appDir, "AiroSharePlay.exe");
+        var appExe = Path.Combine(appDir, "AiroNotch.exe");
+        if (!File.Exists(appExe)) appExe = Path.Combine(appDir, "AiroSharePlay.exe");
         if (File.Exists(appExe))
         {
             RunExe(netsh, $"advfirewall firewall delete rule name=all program=\"{appExe}\"");
-            RunExe(netsh, $"advfirewall firewall add rule name=\"AiroSharePlay App\" dir=in action=allow program=\"{appExe}\" enable=yes profile=any");
+            RunExe(netsh, $"advfirewall firewall add rule name=\"AiroNotch App\" dir=in action=allow program=\"{appExe}\" enable=yes profile=any");
         }
 
         var airDropExe = FindBundledAirDropExe(appDir);
         if (airDropExe is not null && File.Exists(airDropExe))
         {
             RunExe(netsh, $"advfirewall firewall delete rule name=all program=\"{airDropExe}\"");
-            RunExe(netsh, $"advfirewall firewall add rule name=\"AiroSharePlay AirDrop Engine\" dir=in action=allow program=\"{airDropExe}\" enable=yes profile=any");
+            RunExe(netsh, $"advfirewall firewall add rule name=\"AiroNotch AirDrop Engine\" dir=in action=allow program=\"{airDropExe}\" enable=yes profile=any");
         }
 
         var quickShareExe = FindBundledQuickShareExe(appDir);
         if (quickShareExe is not null && File.Exists(quickShareExe))
         {
             RunExe(netsh, $"advfirewall firewall delete rule name=all program=\"{quickShareExe}\"");
-            RunExe(netsh, $"advfirewall firewall add rule name=\"AiroSharePlay Quick Share\" dir=in action=allow program=\"{quickShareExe}\" enable=yes profile=any");
+            RunExe(netsh, $"advfirewall firewall add rule name=\"AiroNotch Quick Share\" dir=in action=allow program=\"{quickShareExe}\" enable=yes profile=any");
         }
 
         var pyExe = FindBundledPython(appDir);
@@ -428,7 +438,7 @@ public static class ServiceSetup
         {
             // Clear any user-dismissed Windows Firewall Block rules on this python.exe before adding Allow
             RunExe(netsh, $"advfirewall firewall delete rule name=all program=\"{pyExe}\"");
-            RunExe(netsh, $"advfirewall firewall add rule name=\"AiroSharePlay Python\" dir=in action=allow program=\"{pyExe}\" enable=yes profile=any");
+            RunExe(netsh, $"advfirewall firewall add rule name=\"AiroNotch Python\" dir=in action=allow program=\"{pyExe}\" enable=yes profile=any");
         }
     }
 
@@ -436,9 +446,10 @@ public static class ServiceSetup
     {
         foreach (var candidate in new[]
         {
+            Path.Combine(appDir, "engines", "airdrop", "aironotch-airdrop.exe"),
+            Path.Combine(appDir, "aironotch-airdrop.exe"),
+            Path.Combine(appDir, "airdrop", "aironotch-airdrop.exe"),
             Path.Combine(appDir, "engines", "airdrop", "airoshareplay-airdrop.exe"),
-            Path.Combine(appDir, "airoshareplay-airdrop.exe"),
-            Path.Combine(appDir, "airdrop", "airoshareplay-airdrop.exe"),
         })
         {
             if (File.Exists(candidate)) return Path.GetFullPath(candidate);
@@ -450,9 +461,10 @@ public static class ServiceSetup
     {
         foreach (var candidate in new[]
         {
+            Path.Combine(appDir, "engines", "quickshare", "aironotch-quickshare.exe"),
+            Path.Combine(appDir, "aironotch-quickshare.exe"),
+            Path.Combine(appDir, "quickshare", "aironotch-quickshare.exe"),
             Path.Combine(appDir, "engines", "quickshare", "airoshareplay-quickshare.exe"),
-            Path.Combine(appDir, "airoshareplay-quickshare.exe"),
-            Path.Combine(appDir, "quickshare", "airoshareplay-quickshare.exe"),
         })
         {
             if (File.Exists(candidate)) return Path.GetFullPath(candidate);
@@ -478,6 +490,19 @@ public static class ServiceSetup
         var netsh = Path.Combine(Environment.SystemDirectory, "netsh.exe");
         foreach (var ruleName in new[]
         {
+            "AiroNotch AirDrop TCP",
+            "AiroNotch AirDrop mDNS",
+            "AiroNotch AirPlay TCP",
+            "AiroNotch AirPlay UDP",
+            "AiroNotch Clipboard TCP",
+            "AiroNotch Quick Share TCP",
+            "AiroNotch Chromecast TCP",
+            "AiroNotch SSDP UDP",
+            "AiroNotch mDNS UDP",
+            "AiroNotch App",
+            "AiroNotch AirDrop Engine",
+            "AiroNotch Quick Share",
+            "AiroNotch Python",
             "AiroSharePlay AirDrop TCP",
             "AiroSharePlay AirDrop mDNS",
             "AiroSharePlay AirPlay TCP",
@@ -599,12 +624,14 @@ public static class ServiceSetup
 
     static void StopConflictingProcesses()
     {
+        RunSc("stop AiroNotchService");
         RunSc("stop AiroSharePlayService");
         RunSc("stop NekoDropService");
         // Allow enough time for AirDrop/Wi-Fi handback so SCM does not record an unexpected crash.
-        WaitForProcessExit("AiroSharePlayService", 12000);
+        WaitForProcessExit("AiroNotchService", 12000);
+        WaitForProcessExit("AiroSharePlayService", 4000);
         int selfPid = Environment.ProcessId;
-        foreach (var name in new[] { "AiroSharePlayService", "awdld", "nekodrop-radio", "nekodrop-radio-mt", "nekodrop-radio-mtk", "nekodrop-radio-rtl", "nekodrop-radio-rtw89" })
+        foreach (var name in new[] { "AiroNotchService", "AiroSharePlayService", "awdld", "nekodrop-radio", "nekodrop-radio-mt", "nekodrop-radio-mtk", "nekodrop-radio-rtl", "nekodrop-radio-rtw89" })
         {
             foreach (var p in Process.GetProcessesByName(name))
             {

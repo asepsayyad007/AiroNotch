@@ -3,7 +3,7 @@
 // Resolve those imports only if the beacon is actually started.
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        println!("cargo:rustc-link-arg-bin=airoshareplay-airdrop=/DELAYLOAD:ole32.dll");
-        println!("cargo:rustc-link-arg-bin=airoshareplay-airdrop=delayimp.lib");
+        println!("cargo:rustc-link-arg-bin=aironotch-airdrop=/DELAYLOAD:ole32.dll");
+        println!("cargo:rustc-link-arg-bin=aironotch-airdrop=delayimp.lib");
     }
 }

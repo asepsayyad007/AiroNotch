@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [[bin]]
-name = "airoshareplay-quickshare"
+name = "aironotch-quickshare"
 path = "src/main.rs"
 
 [dependencies]

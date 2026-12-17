@@ -96,7 +96,7 @@ public sealed class AppSettings
         var downloads = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "Downloads",
-            "AiroSharePlay");
+            "AiroNotch");
         return downloads;
     }
 }
@@ -268,7 +268,7 @@ public static class SettingsStore
             if (sb.Length >= 48) break;
         }
         var res = sb.ToString().Trim('-');
-        return string.IsNullOrEmpty(res) ? "airoshareplay" : res;
+        return string.IsNullOrEmpty(res) ? "aironotch" : res;
     }
 
     public static string BuildDefaultMdnsLabel(string? deviceName)

@@ -15,6 +15,8 @@ public sealed class BluetoothCallService
     AppleAncsService? _ancs;
     ulong _activePhoneAddress;
     string _lastDialStatus = "";
+    bool _audioOnPc;
+    string _audioRouteStatus = "";
 
     public event Action<PluginCallRecord?>? CallChanged;
     public Func<PluginCallRecord, bool>? CallFilterPredicate { get; set; }
@@ -22,6 +24,26 @@ public sealed class BluetoothCallService
     public string LastDialStatus
     {
         get { lock (_gate) return _lastDialStatus; }
+    }
+
+    public bool AudioOnPc
+    {
+        get { lock (_gate) return _audioOnPc; }
+    }
+
+    public string AudioRouteStatus
+    {
+        get { lock (_gate) return _audioRouteStatus; }
+    }
+
+    public static string FormatCallDuration(DateTimeOffset? startedAtUtc, DateTimeOffset? utcNow = null)
+    {
+        if (startedAtUtc is not { } start) return "00:00";
+        var elapsed = (utcNow ?? DateTimeOffset.UtcNow) - start;
+        if (elapsed.TotalSeconds < 0) return "00:00";
+        if (elapsed.TotalHours >= 1)
+            return $"{(int)elapsed.TotalHours}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+        return $"{(int)elapsed.TotalMinutes:00}:{elapsed.Seconds:00}";
     }
 
     public void SetActivePhoneAddress(ulong btAddress)
@@ -51,12 +73,29 @@ public sealed class BluetoothCallService
             if (record.State == PluginCallState.Idle)
             {
                 _currentCall = null;
+                _audioOnPc = false;
+                _audioRouteStatus = "";
             }
             else if (_currentCall is { } existing &&
-                     string.Equals(existing.CallId, record.CallId, StringComparison.OrdinalIgnoreCase) &&
-                     existing.State == record.State)
+                     string.Equals(existing.PluginId, "bluetooth-calls", StringComparison.OrdinalIgnoreCase) &&
+                     existing.State is PluginCallState.Outgoing or PluginCallState.Active &&
+                     string.Equals(record.PluginId, "apple-ancs", StringComparison.OrdinalIgnoreCase) &&
+                     record.State == PluginCallState.Active)
             {
-                _currentCall = record with { StartedAtUtc = existing.StartedAtUtc };
+                // Preserve HFP dial identity & transport while upgrading Outgoing -> Active and enriching blank caller name
+                _currentCall = existing with
+                {
+                    State = PluginCallState.Active,
+                    CallerName = !string.IsNullOrWhiteSpace(record.CallerName) && record.CallerName != "Active Call"
+                        ? record.CallerName
+                        : existing.CallerName,
+                };
+            }
+            else if (_currentCall is { } existing2 &&
+                     ((string.Equals(existing2.CallId, record.CallId, StringComparison.OrdinalIgnoreCase) && existing2.State == record.State) ||
+                      (existing2.State == PluginCallState.Active && record.State == PluginCallState.Active)))
+            {
+                _currentCall = record with { StartedAtUtc = existing2.StartedAtUtc };
             }
             else
             {
@@ -68,8 +107,61 @@ public sealed class BluetoothCallService
 
     public void ClearCall()
     {
-        lock (_gate) _currentCall = null;
+        lock (_gate)
+        {
+            _currentCall = null;
+            _audioOnPc = false;
+            _audioRouteStatus = "";
+        }
         CallChanged?.Invoke(null);
+    }
+
+    public async Task<(bool AudioOnPc, string Note)> ToggleAudioRouteAsync(BluetoothPhoneMediaService? media = null, CancellationToken ct = default)
+    {
+        bool toPc;
+        ulong addr;
+        PluginCallRecord? cur;
+        lock (_gate)
+        {
+            toPc = !_audioOnPc;
+            addr = _activePhoneAddress;
+            cur = _currentCall;
+            _audioOnPc = toPc;
+            _audioRouteStatus = toPc ? "PC Audio" : "Phone";
+        }
+        CallChanged?.Invoke(cur);
+
+        bool hfpOk = true;
+        string note;
+        if (toPc)
+        {
+            var (ok, hfpMsg) = await BluetoothHfpClient.TransferAudioToPcAsync(addr, ct).ConfigureAwait(false);
+            hfpOk = ok;
+            if (media is not null)
+            {
+                try { await media.ToggleAudioStreamToPcAsync(true).ConfigureAwait(false); } catch { }
+            }
+            note = ok ? "PC (Speaker + Mic)" : hfpMsg;
+        }
+        else
+        {
+            bool hasDialSession = cur is not null && string.Equals(cur.PluginId, "bluetooth-calls", StringComparison.OrdinalIgnoreCase);
+            await BluetoothHfpClient.TransferAudioToPhoneAsync(hasDialSession, addr, ct).ConfigureAwait(false);
+            if (media is not null)
+            {
+                try { await media.ToggleAudioStreamToPcAsync(false).ConfigureAwait(false); } catch { }
+            }
+            note = "Phone";
+        }
+
+        lock (_gate)
+        {
+            if (toPc && addr != 0 && !hfpOk) _audioOnPc = false;
+            _audioRouteStatus = note;
+            cur = _currentCall;
+        }
+        CallChanged?.Invoke(cur);
+        return (toPc && (addr == 0 || hfpOk), note);
     }
 
     public bool ToggleMute(PluginHost? plugins = null)
@@ -89,19 +181,26 @@ public sealed class BluetoothCallService
     public void Answer(PluginHost? plugins = null)
     {
         PluginCallRecord? next;
+        ulong addr;
         lock (_gate)
         {
             if (_currentCall is null) return;
             next = _currentCall with { State = PluginCallState.Active, StartedAtUtc = DateTimeOffset.UtcNow };
             _currentCall = next;
+            addr = _activePhoneAddress;
         }
         if (string.Equals(next.PluginId, "apple-ancs", StringComparison.OrdinalIgnoreCase) && _ancs is not null)
         {
-            _ = _ancs.PerformCurrentCallActionAsync(positive: true);
+            _ = Task.Run(async () =>
+            {
+                var ok = await _ancs.PerformCurrentCallActionAsync(positive: true).ConfigureAwait(false);
+                if (!ok && addr != 0)
+                    await BluetoothHfpClient.AnswerAsync(addr).ConfigureAwait(false);
+            });
         }
         else if (plugins?.SendCallCommand(next.PluginId, "call_answer", next.CallId) != true)
         {
-            if (_activePhoneAddress != 0) _ = BluetoothHfpClient.AnswerAsync(_activePhoneAddress);
+            if (addr != 0) _ = BluetoothHfpClient.AnswerAsync(addr);
             else SendHeadsetHookKey();
         }
         CallChanged?.Invoke(next);
@@ -110,20 +209,31 @@ public sealed class BluetoothCallService
     public void Hangup(PluginHost? plugins = null)
     {
         PluginCallRecord? cur;
+        ulong addr;
         lock (_gate)
         {
             cur = _currentCall;
             _currentCall = null;
+            addr = _activePhoneAddress;
+            _audioOnPc = false;
+            _audioRouteStatus = "";
         }
         if (cur is not null)
         {
             if (string.Equals(cur.PluginId, "apple-ancs", StringComparison.OrdinalIgnoreCase) && _ancs is not null)
             {
-                _ = _ancs.PerformCurrentCallActionAsync(positive: false);
+                _ = Task.Run(async () =>
+                {
+                    var ok = await _ancs.PerformCurrentCallActionAsync(positive: false).ConfigureAwait(false);
+                    if (!ok && addr != 0)
+                        await BluetoothHfpClient.HangupAsync(addr).ConfigureAwait(false);
+                    else
+                        BluetoothHfpClient.CloseActiveSession();
+                });
             }
             else if (plugins?.SendCallCommand(cur.PluginId, "call_hangup", cur.CallId) != true)
             {
-                if (_activePhoneAddress != 0) _ = BluetoothHfpClient.HangupAsync(_activePhoneAddress);
+                if (addr != 0) _ = BluetoothHfpClient.HangupAsync(addr);
                 else { BluetoothHfpClient.CloseActiveSession(); SendHeadsetHookKey(); }
             }
         }

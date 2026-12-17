@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
+using Windows.Devices.Radios;
 
 namespace AiroSharePlay.Core;
 
@@ -26,6 +27,45 @@ public static class WindowsWifiManager
 
     [DllImport("wlanapi.dll")]
     static extern void WlanFreeMemory(IntPtr memory);
+
+    public static async Task<bool> CheckSystemWifiRadioOnAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var radios = await Radio.GetRadiosAsync().AsTask(ct).ConfigureAwait(false);
+            var wf = radios.FirstOrDefault(r => r.Kind == RadioKind.WiFi);
+            if (wf is not null)
+                return wf.State == RadioState.On;
+        }
+        catch { }
+
+        try
+        {
+            var ifaceOut = RunNetsh("wlan show interfaces");
+            if (ifaceOut.Contains("Software Off", StringComparison.OrdinalIgnoreCase) ||
+                ifaceOut.Contains("Hardware Off", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        catch { }
+        return true;
+    }
+
+    public static async Task<bool> SetSystemWifiRadioOnAsync(bool turnOn, CancellationToken ct = default)
+    {
+        try
+        {
+            await Radio.RequestAccessAsync().AsTask(ct).ConfigureAwait(false);
+            var radios = await Radio.GetRadiosAsync().AsTask(ct).ConfigureAwait(false);
+            var wf = radios.FirstOrDefault(r => r.Kind == RadioKind.WiFi);
+            if (wf is null) return false;
+            var res = await wf.SetStateAsync(turnOn ? RadioState.On : RadioState.Off).AsTask(ct).ConfigureAwait(false);
+            return res == RadioAccessStatus.Allowed && wf.State == (turnOn ? RadioState.On : RadioState.Off);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     public static async Task<ParsedWifiState> ScanAsync()
     {

@@ -289,6 +289,7 @@ public sealed class BluetoothContactsStore
                     var parsed = ParseVcfContacts(vcf);
                     if (parsed.Count == 0) continue;
                     totalPulled += MergeContacts(parsed);
+                    break;
                 }
                 catch (Exception ex)
                 {
@@ -560,7 +561,7 @@ public sealed class BluetoothContactsStore
         using var ownedSock = sock;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(32));
+        timeout.CancelAfter(TimeSpan.FromSeconds(24));
         using var cancelClose = timeout.Token.Register(() => { try { ownedSock.Dispose(); } catch { } });
 
         using var inStream = sock.InputStream.AsStreamForRead();
@@ -574,12 +575,20 @@ public sealed class BluetoothContactsStore
             return (null, null);
 
         uint? connId = ExtractConnectionId(connectResp);
-        string? contactsVcf = pullContacts
-            ? await FetchSingleObexObjectAsync(inStream, outStream, connId, "telecom/pb.vcf", filterProps: true, timeout.Token, ct).ConfigureAwait(false)
-            : null;
-        string? recentsVcf = pullRecents
-            ? await FetchSingleObexObjectAsync(inStream, outStream, connId, "telecom/cch.vcf", filterProps: false, timeout.Token, ct).ConfigureAwait(false)
-            : null;
+        // Pull compact recent calls (cch.vcf) first so call history never stalls behind large contact books,
+        // and preserve recents even if contacts pull subsequently times out.
+        string? recentsVcf = null;
+        if (pullRecents)
+        {
+            try { recentsVcf = await FetchSingleObexObjectAsync(inStream, outStream, connId, "telecom/cch.vcf", filterProps: false, timeout.Token, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { AppLogger.Write("pbap", $"PBAP cch.vcf note: {ex.Message}"); }
+        }
+        string? contactsVcf = null;
+        if (pullContacts && !timeout.IsCancellationRequested)
+        {
+            try { contactsVcf = await FetchSingleObexObjectAsync(inStream, outStream, connId, "telecom/pb.vcf", filterProps: true, timeout.Token, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { AppLogger.Write("pbap", $"PBAP pb.vcf note: {ex.Message}"); }
+        }
 
         try
         {
@@ -719,7 +728,7 @@ public sealed class BluetoothContactsStore
             return Encoding.UTF8.GetString(allBytes.ToArray());
         }
 
-        if (finalCode != 0xA0)
+        if (finalCode != 0 && finalCode != 0xA0)
         {
             var all2 = new MemoryStream();
             var req2 = BuildObexGetPhonebookPacket(connId, pbPath, includeAppParams: false, filterProps: false);
@@ -907,8 +916,8 @@ public sealed class BluetoothContactsStore
         var list = new List<BluetoothContactItem>();
         if (string.IsNullOrWhiteSpace(vcf)) return list;
 
-        // Unfold RFC 2425 / vCard soft line wraps and decode QUOTED-PRINTABLE UTF-8
-        var normalized = vcf.Replace("\r\n ", "").Replace("\r\n\t", "").Replace("\n ", "").Replace("\n\t", "");
+        // Unfold RFC 2425 / vCard 2.1 QUOTED-PRINTABLE soft line wraps and decode UTF-8
+        var normalized = UnfoldVcardLines(vcf);
         string? curName = null;
         var curPhones = new List<string>();
         foreach (var rawLine in normalized.Split(["\r\n", "\n"], StringSplitOptions.None))
@@ -960,11 +969,7 @@ public sealed class BluetoothContactsStore
         var list = new List<BluetoothRecentCallItem>();
         if (string.IsNullOrWhiteSpace(vcf)) return list;
 
-        var normalized = vcf.TrimStart('\uFEFF')
-            .Replace("\r\n ", "")
-            .Replace("\r\n\t", "")
-            .Replace("\n ", "")
-            .Replace("\n\t", "");
+        var normalized = UnfoldVcardLines(vcf.TrimStart('\uFEFF'));
         string? curName = null;
         string? curPhone = null;
         string curType = NormalizeCallType(defaultCallType);
@@ -1101,6 +1106,14 @@ public sealed class BluetoothContactsStore
         return sa.Length >= 10 && sb.Length >= 10 &&
                string.Equals(sa[^10..], sb[^10..], StringComparison.Ordinal);
     }
+
+    internal static string UnfoldVcardLines(string vcf) => vcf
+        .Replace("=\r\n", "")
+        .Replace("=\n", "")
+        .Replace("\r\n ", "")
+        .Replace("\r\n\t", "")
+        .Replace("\n ", "")
+        .Replace("\n\t", "");
 
     static string DecodeVcardValue(string header, string value)
     {

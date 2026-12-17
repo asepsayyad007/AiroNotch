@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [[bin]]
-name = "airoshareplay-airdrop"
+name = "aironotch-airdrop"
 path = "src/bin/engine.rs"
 
 [dependencies]

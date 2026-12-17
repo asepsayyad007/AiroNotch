@@ -12,6 +12,8 @@ public enum BrandIconKind
     QuickShare,
     AirPlay,
     Chromecast,
+    MissedCall,
+    IPhone,
 }
 
 /// <summary>
@@ -74,6 +76,27 @@ public sealed class BrandIcon : Grid
     [
         "M 6 6 C 4.897 6 4 6.897 4 8 L 4 12 L 6 12 L 6 8 L 26 8 L 26 24 L 18 24 L 18 26 L 26 26 C 27.103 26 28 25.103 28 24 L 28 8 C 28 6.897 27.103 6 26 6 L 6 6 z M 4 14 L 4 16 C 9.169375 16 13.436179 19.942273 13.949219 24.978516 C 13.983421 25.314265 14 25.655375 14 26 L 16 26 C 16 19.383 10.617 14 4 14 z M 4 18 L 4 20 C 7.309 20 10 22.691 10 26 L 12 26 C 12 21.589 8.411 18 4 18 z M 4 22 L 4 26 L 8 26 C 8 23.791 6.209 22 4 22 z",
     ]);
+
+    // Real missed call mark: bounced arrow above a curved phone handset (24x24).
+    static readonly Geometry MissedCallGeometry = BuildGroup(
+    [
+        "M18.6,3.6 L12,10.2 L8.4,6.6 L11,6.6 L11,4.6 L5,4.6 L5,10.6 L7,10.6 L7,8.0 L12,12.6 L20.0,4.8 Z",
+        "M22.01,17.4 C19.3,15.0 15.81,13.6 12,13.6 C8.19,13.6 4.7,15.0 1.99,17.4 C1.57,17.77 1.54,18.42 1.93,18.81 L3.92,20.80 C4.28,21.16 4.86,21.19 5.25,20.87 C6.12,20.15 7.12,19.60 8.21,19.26 C8.67,19.12 9,18.69 9,18.21 L9,16.06 C10,15.80 11,15.66 12,15.66 C13,15.66 14,15.80 15,16.06 L15,18.21 C15,18.69 15.33,19.12 15.79,19.26 C16.88,19.60 17.88,20.15 18.75,20.87 C19.14,21.19 19.72,21.16 20.08,20.80 L22.07,18.81 C22.46,18.42 22.43,17.77 22.01,17.4 Z",
+    ]);
+
+    // iPhone Dynamic Island silhouette (24x24 EvenOdd: bezel frame, cutout screen, Dynamic Island pill & home bar).
+    static readonly Geometry IPhoneGeometry = BuildIPhoneGeometry();
+
+    static Geometry BuildIPhoneGeometry()
+    {
+        var grp = new GeometryGroup { FillRule = FillRule.EvenOdd };
+        grp.Children.Add(new RectangleGeometry(new Rect(5.75, 1.5, 12.5, 21.0), 2.9, 2.9));
+        grp.Children.Add(new RectangleGeometry(new Rect(7.25, 3.0, 9.5, 18.0), 1.65, 1.65));
+        grp.Children.Add(new RectangleGeometry(new Rect(9.5, 4.35, 5.0, 1.6), 0.8, 0.8));
+        grp.Children.Add(new RectangleGeometry(new Rect(10.15, 18.95, 3.7, 0.75), 0.375, 0.375));
+        grp.Freeze();
+        return grp;
+    }
 
     static Geometry BuildGroup(IEnumerable<string> paths)
     {
@@ -150,6 +173,24 @@ public sealed class BrandIcon : Grid
                 _canvas.Width = 32;
                 _canvas.Height = 32;
                 _path.Data = ChromecastGeometry;
+                _path.Fill = brush;
+                _path.Stroke = null;
+                _path.StrokeThickness = 0;
+                break;
+
+            case BrandIconKind.MissedCall:
+                _canvas.Width = 24;
+                _canvas.Height = 24;
+                _path.Data = MissedCallGeometry;
+                _path.Fill = brush;
+                _path.Stroke = null;
+                _path.StrokeThickness = 0;
+                break;
+
+            case BrandIconKind.IPhone:
+                _canvas.Width = 24;
+                _canvas.Height = 24;
+                _path.Data = IPhoneGeometry;
                 _path.Fill = brush;
                 _path.Stroke = null;
                 _path.StrokeThickness = 0;

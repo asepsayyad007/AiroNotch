@@ -44,7 +44,7 @@ public sealed partial class ClipboardServer
     {
         var qJs = JsonSerializer.Serialize(qSuffix);
         return $$"""
-const CACHE_NAME = 'airoshareplay-pwa-v3';
+const CACHE_NAME = 'aironotch-pwa-v3';
 const Q = {{qJs}};
 const PRECACHE = [
   '/' + Q,
@@ -113,7 +113,7 @@ self.addEventListener('fetch', (event) => {
       <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.86a10 10 0 0 1 14 0"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
     </div>
     <h1>{{dev}} Is Unreachable</h1>
-    <p>Make sure your phone and Windows PC are on the same Wi-Fi network and Clipboard Server is turned On in AiroSharePlay.</p>
+    <p>Make sure your phone and Windows PC are on the same Wi-Fi network and Clipboard Server is turned On in AiroNotch.</p>
     <a class="btn" href="{{url}}">Reconnect via mDNS</a>
   </div>
 </body>

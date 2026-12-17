@@ -22,8 +22,8 @@ public sealed class MdnsResponder : IDisposable
     CancellationTokenSource? _cts;
     readonly HashSet<(int IfIndex, IPAddress Addr)> _joined = [];
 
-    string _hostLabel = "airoshareplay";
-    string _serviceName = "AiroSharePlay";
+    string _hostLabel = "aironotch";
+    string _serviceName = "AiroNotch";
     int _port = 47890;
 
     public string HostFqdn { get { lock (_gate) return $"{_hostLabel}.local"; } }
@@ -33,7 +33,7 @@ public sealed class MdnsResponder : IDisposable
         lock (_gate)
         {
             _hostLabel = SettingsStore.SanitizeMdnsLabel(hostLabel);
-            _serviceName = string.IsNullOrWhiteSpace(serviceName) ? "AiroSharePlay" : serviceName.Trim();
+            _serviceName = string.IsNullOrWhiteSpace(serviceName) ? "AiroNotch" : serviceName.Trim();
             _port = port is >= 1024 and <= 65535 ? port : 47890;
             if (_sock is not null)
             {
@@ -61,7 +61,7 @@ public sealed class MdnsResponder : IDisposable
                 AnnounceLocked();
                 _ = Task.Run(() => RecvLoop(sock, token), token);
                 _ = Task.Run(() => RefreshLoop(token), token);
-                AppLogger.Write("mdns", $"Advertising {_hostLabel}.local and _airoshareplay._tcp.local -> port {_port}");
+                AppLogger.Write("mdns", $"Advertising {_hostLabel}.local and _aironotch._tcp.local -> port {_port}");
             }
             catch (Exception ex)
             {
@@ -212,7 +212,7 @@ public sealed class MdnsResponder : IDisposable
         {
             if (_sock is null) return;
             string hostName = $"{_hostLabel}.local";
-            string svcType = "_airoshareplay._tcp.local";
+            string svcType = "_aironotch._tcp.local";
             string svcInst = $"{SanitizeInstanceLabel(_serviceName)}.{svcType}";
 
             bool wantA = false, wantPtr = false, wantSrvTxt = false, unicastReply = false;
@@ -245,8 +245,8 @@ public sealed class MdnsResponder : IDisposable
     {
         var answers = new List<byte[]>();
         string[] hostLabels = [_hostLabel, "local"];
-        string[] svcTypeLabels = ["_airoshareplay", "_tcp", "local"];
-        string[] svcInstLabels = [SanitizeInstanceLabel(_serviceName), "_airoshareplay", "_tcp", "local"];
+        string[] svcTypeLabels = ["_aironotch", "_tcp", "local"];
+        string[] svcInstLabels = [SanitizeInstanceLabel(_serviceName), "_aironotch", "_tcp", "local"];
         string[] metaLabels = ["_services", "_dns-sd", "_udp", "local"];
 
         if (includeSvc)
@@ -325,7 +325,7 @@ public sealed class MdnsResponder : IDisposable
     static string SanitizeInstanceLabel(string s)
     {
         var clean = new string(s.Trim().Where(c => c >= 0x20 && c != '.').ToArray());
-        return string.IsNullOrEmpty(clean) ? "AiroSharePlay" : (clean.Length > 48 ? clean[..48] : clean);
+        return string.IsNullOrEmpty(clean) ? "AiroNotch" : (clean.Length > 48 ? clean[..48] : clean);
     }
 
     public static List<(string Name, ushort Type, bool Qu)> ParseQuestions(ReadOnlySpan<byte> buf)

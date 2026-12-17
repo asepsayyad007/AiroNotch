@@ -1,16 +1,16 @@
-# AiroSharePlay Wi-Fi Clipboard & iPhone Shortcuts Guide
+# AiroNotch Wi-Fi Clipboard & iPhone Shortcuts Guide
 
-AiroSharePlay includes two pre-built, **Apple-signed `.shortcut` files** inside the [`shortcuts/`](../shortcuts) folder so you do **not** need to build iOS Shortcuts by hand:
+AiroNotch includes two pre-built, **Apple-signed `.shortcut` files** inside the [`shortcuts/`](../shortcuts) folder so you do **not** need to build iOS Shortcuts by hand:
 
 - **`Send to PC.shortcut`** — Sends links, plain text, Messages / SMS bubbles, photos/screenshots, or files from your iPhone/iPad straight to Windows.
-- **`Copy from PC.shortcut`** — Copies whatever is currently on your Windows clipboard (or staged in AiroSharePlay) straight to your iPhone/iPad clipboard.
+- **`Copy from PC.shortcut`** — Copies whatever is currently on your Windows clipboard (or staged in AiroNotch) straight to your iPhone/iPad clipboard.
 
 ---
 
 ## Method A — 1-Minute Setup via QR Code *(Works on Every Windows PC)*
 
 1. Keep your **Windows PC** and **iPhone/iPad** on the **same Wi-Fi network**.
-2. Open **AiroSharePlay → Clipboard** on Windows.
+2. Open **AiroNotch → Clipboard** on Windows.
 3. Point your **iPhone Camera** at the **QR Code** and open the link in Safari.
 4. On the mobile web page that opens:
    - **Step 1:** Tap **Copy My PC URL** *(copies your permanent `http://<your-pc>-airo.local:47890/clip` address)*.
@@ -25,7 +25,7 @@ AiroSharePlay includes two pre-built, **Apple-signed `.shortcut` files** inside 
 If your Windows PC’s Wi-Fi card supports AirDrop:
 
 1. On your iPhone/iPad, open **Control Center → AirDrop → Everyone for 10 Minutes**.
-2. In **AiroSharePlay → Clipboard**, click **Send Shortcuts via AirDrop**.
+2. In **AiroNotch → Clipboard**, click **Send Shortcuts via AirDrop**.
 3. Tap your iPhone when it appears on the **Nearby Drop** radar.
 4. Tap **Accept** on your iPhone and choose **Shortcuts** → **Add Shortcut**.
 
@@ -41,7 +41,7 @@ If your Windows PC’s Wi-Fi card supports AirDrop:
    - Text or full messages copied from **Messages** (rich text bubbles decode cleanly on PC)
    - Screenshots (`Copy and Delete`), photos, or PDFs
 2. Run **Send to PC**.
-3. If **Auto-copy** is enabled in AiroSharePlay Settings *(default On)*, Windows immediately places it in your clipboard (`Ctrl+V` anywhere) and shows links in **Recent Clipboard (Last 5)** — or opens URLs automatically in your browser if **Auto-open incoming links** is On.
+3. If **Auto-copy** is enabled in AiroNotch Settings *(default On)*, Windows immediately places it in your clipboard (`Ctrl+V` anywhere) and shows links in **Recent Clipboard (Last 5)** — or opens URLs automatically in your browser if **Auto-open incoming links** is On.
 
 ### Copying from PC → iPhone
 1. Press **`Ctrl+C`** on Windows *(or type/paste something into the Send box on the Clipboard tab and click **Stage for iPhone**)*.
@@ -57,7 +57,7 @@ If your Windows PC’s Wi-Fi card supports AirDrop:
 
 ## Understanding Clipboard Settings
 
-Open **AiroSharePlay → Settings → Wi-Fi Clipboard & iOS Shortcuts**:
+Open **AiroNotch → Settings → Wi-Fi Clipboard & iOS Shortcuts**:
 
 | Setting | What It Does for Beginners |
 | :--- | :--- |
@@ -74,8 +74,8 @@ Open **AiroSharePlay → Settings → Wi-Fi Clipboard & iOS Shortcuts**:
 ## Troubleshooting
 
 - **"Send to PC" couldn't connect to `<pc>.local`:**
-  - Make sure AiroSharePlay is running on Windows and both devices are on the same Wi-Fi subnet (not Guest Wi-Fi with AP isolation).
+  - Make sure AiroNotch is running on Windows and both devices are on the same Wi-Fi subnet (not Guest Wi-Fi with AP isolation).
   - First run on iPhone must allow **Local Network** access (*iPhone Settings → Privacy & Security → Local Network → Shortcuts = On*).
-  - If your router blocks `.local` multicast DNS (`mDNS`), click **Manual Build / Advanced** in AiroSharePlay’s **Clipboard** tab to view your **LAN IP fallback** (`http://192.168.x.x:47890/clip`).
+  - If your router blocks `.local` multicast DNS (`mDNS`), click **Manual Build / Advanced** in AiroNotch’s **Clipboard** tab to view your **LAN IP fallback** (`http://192.168.x.x:47890/clip`).
 - **Building the shortcuts manually:**
-  - Open **AiroSharePlay → Clipboard → Manual Build / Advanced** (or the **Prefer building shortcuts manually?** section on the Mobile Companion web page) for the exact step-by-step Apple Shortcuts action list (`Get Type → If Type is URL: Text([Clipboard])`).
+  - Open **AiroNotch → Clipboard → Manual Build / Advanced** (or the **Prefer building shortcuts manually?** section on the Mobile Companion web page) for the exact step-by-step Apple Shortcuts action list (`Get Type → If Type is URL: Text([Clipboard])`).

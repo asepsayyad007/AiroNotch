@@ -28,9 +28,7 @@ public sealed class WifiCredentialStore
     public WifiCredentialStore(string? filePath = null)
     {
         _filePath = string.IsNullOrWhiteSpace(filePath)
-            ? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "AiroSharePlay", "wifi-vault.dat")
+            ? Path.Combine(AppLogger.DataDir, "wifi-vault.dat")
             : filePath;
         Load();
     }

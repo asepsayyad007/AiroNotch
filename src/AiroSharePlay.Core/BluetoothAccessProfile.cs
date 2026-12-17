@@ -267,6 +267,7 @@ public sealed class BluetoothConnectionStabilityGate
     readonly object _gate = new();
     readonly HashSet<string> _confirmedKeys = new(StringComparer.Ordinal);
     readonly Dictionary<string, int> _generations = new(StringComparer.Ordinal);
+    readonly Dictionary<string, DateTime> _lastDisconnectUtc = new(StringComparer.Ordinal);
 
     public void MarkConfirmed(string key)
     {
@@ -300,14 +301,33 @@ public sealed class BluetoothConnectionStabilityGate
         }
     }
 
-    public bool RecordDisconnect(string key)
+    public bool RecordDisconnect(string key, DateTime? utcNow = null)
     {
         if (string.IsNullOrWhiteSpace(key)) return false;
         lock (_gate)
         {
             _generations[key] = _generations.TryGetValue(key, out var g) ? g + 1 : 1;
+            _lastDisconnectUtc[key] = utcNow ?? DateTime.UtcNow;
             return _confirmedKeys.Remove(key);
         }
+    }
+
+    public bool IsInPostDisconnectWindow(string key, DateTime? utcNow = null)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var now = utcNow ?? DateTime.UtcNow;
+        lock (_gate)
+        {
+            return _lastDisconnectUtc.TryGetValue(key, out var last) &&
+                   (now - last) < TimeSpan.FromSeconds(45);
+        }
+    }
+
+    public int GetRequiredConfirmDwellMs(string key, bool hasLiveClassicOrGatt, DateTime? utcNow = null)
+    {
+        if (IsInPostDisconnectWindow(key, utcNow))
+            return hasLiveClassicOrGatt ? 2200 : 5500;
+        return 1800;
     }
 
     public bool IsConfirmed(string key)

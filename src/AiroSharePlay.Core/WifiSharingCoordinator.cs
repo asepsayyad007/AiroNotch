@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Windows.Devices.Radios;
 
 namespace AiroSharePlay.Core;
 
@@ -26,6 +27,9 @@ public sealed class WifiSharingCoordinator
     bool _airDropEnabled;
     string _airDropMode = "concurrent";
     string _lastConnectSsid = "";
+    bool _systemWifiOn = true;
+    bool _isSystemRadioToggling;
+    Radio? _wifiRadio;
 
     public event Action? StateChanged;
     public event Action<string, string>? ConnectError;
@@ -36,6 +40,116 @@ public sealed class WifiSharingCoordinator
     {
         _vault = vault;
         _service = service;
+    }
+
+    public bool SystemWifiRadioOn
+    {
+        get { lock (_gate) return _systemWifiOn; }
+    }
+
+    public bool IsSystemRadioToggling
+    {
+        get { lock (_gate) return _isSystemRadioToggling; }
+    }
+
+    public void StartRadioMonitor()
+    {
+        _ = AttachWifiRadioWatcherAsync();
+    }
+
+    async Task AttachWifiRadioWatcherAsync()
+    {
+        try
+        {
+            var radios = await Radio.GetRadiosAsync().AsTask().ConfigureAwait(false);
+            var wf = radios.FirstOrDefault(r => r.Kind == RadioKind.WiFi);
+            if (wf is null) return;
+            bool radioOn = wf.State == RadioState.On;
+            Radio? prev;
+            bool changed;
+            lock (_gate)
+            {
+                changed = _systemWifiOn != radioOn;
+                _systemWifiOn = radioOn;
+                if (ReferenceEquals(_wifiRadio, wf)) return;
+                prev = _wifiRadio;
+                _wifiRadio = wf;
+            }
+            if (prev is not null)
+                try { prev.StateChanged -= OnWifiRadioStateChanged; } catch { }
+            wf.StateChanged += OnWifiRadioStateChanged;
+            if (changed) StateChanged?.Invoke();
+        }
+        catch { }
+    }
+
+    void OnWifiRadioStateChanged(Radio sender, object args)
+    {
+        bool radioOn = sender.State == RadioState.On;
+        bool changed;
+        lock (_gate)
+        {
+            changed = _systemWifiOn != radioOn;
+            _systemWifiOn = radioOn;
+            if (!radioOn)
+            {
+                _windowsSsid = "";
+                _windowsScanning = false;
+                if (_windowsWifiState is not null)
+                    _windowsWifiState = _windowsWifiState with { Ssid = "", WifiStatus = "", IpAddress = "", Networks = [] };
+            }
+        }
+        if (changed)
+        {
+            Log?.Invoke($"System Wi-Fi radio {(radioOn ? "ON" : "OFF")}");
+            StateChanged?.Invoke();
+            LanNetworkChanged?.Invoke(true);
+            if (radioOn)
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(550).ConfigureAwait(false);
+                    await RefreshWindowsWifiAsync(forceScan: true).ConfigureAwait(false);
+                });
+        }
+    }
+
+    public async Task<bool> SetSystemWifiOnAsync(bool turnOn, CancellationToken ct = default)
+    {
+        lock (_gate) _isSystemRadioToggling = true;
+        StateChanged?.Invoke();
+        bool ok = false;
+        try
+        {
+            ok = await WindowsWifiManager.SetSystemWifiRadioOnAsync(turnOn, ct).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (ok) _systemWifiOn = turnOn;
+                if (ok && !turnOn)
+                {
+                    _windowsSsid = "";
+                    _windowsScanning = false;
+                    if (_windowsWifiState is not null)
+                        _windowsWifiState = _windowsWifiState with { Ssid = "", WifiStatus = "", IpAddress = "", Networks = [] };
+                }
+            }
+            StateChanged?.Invoke();
+            if (ok)
+            {
+                LanNetworkChanged?.Invoke(true);
+                if (turnOn)
+                {
+                    await Task.Delay(550, ct).ConfigureAwait(false);
+                    await RefreshWindowsWifiAsync(forceScan: true).ConfigureAwait(false);
+                    LanNetworkChanged?.Invoke(true);
+                }
+            }
+        }
+        finally
+        {
+            lock (_gate) _isSystemRadioToggling = false;
+            StateChanged?.Invoke();
+        }
+        return ok;
     }
 
     public string CurrentWindowsSsid => _windowsSsid;
@@ -191,6 +305,24 @@ public sealed class WifiSharingCoordinator
                         _serviceWifiState = WifiStateParser.Parse(_service.LastState, _windowsSsid);
                     StateChanged?.Invoke();
                 }
+                return;
+            }
+
+            bool sysOn = await WindowsWifiManager.CheckSystemWifiRadioOnAsync().ConfigureAwait(false);
+            lock (_gate) _systemWifiOn = sysOn;
+            if (!sysOn)
+            {
+                lock (_gate)
+                {
+                    _windowsSsid = "";
+                    _windowsScanning = false;
+                    _windowsWifiState = new ParsedWifiState(
+                        Radio: "off", Mode: !_airDropEnabled ? "off" : _airDropMode, EffectiveMode: "off",
+                        ConcurrentFallback: "", StationRetained: false, StationTapId: "", Ssid: "", WifiStatus: "",
+                        SecurityText: "", IpAddress: "", Gateway: "", Scanning: false, WifiError: "",
+                        CardCannotKeepWifi: false, Networks: [], KnownNetworks: []);
+                }
+                StateChanged?.Invoke();
                 return;
             }
 

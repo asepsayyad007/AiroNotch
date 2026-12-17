@@ -170,7 +170,8 @@ public sealed class BluetoothMessagesStore
                         }
                     }
                 }
-                if (_messages.Count > 30) _messages.RemoveRange(30, _messages.Count - 30);
+                var maxMessages = Math.Max(30, parsed.Count + 12);
+                if (_messages.Count > maxMessages) _messages.RemoveRange(maxMessages, _messages.Count - maxMessages);
                 var unread = _messages.Count(m => m.IsUnread && !m.IsOutgoing);
                 _status = parsed.Count > 0
                     ? (unread > 0 ? $"Synced {parsed.Count} message(s) · {unread} unread" : $"Synced {parsed.Count} message(s)")
@@ -217,7 +218,7 @@ public sealed class BluetoothMessagesStore
             if (ok)
             {
                 _messages.Insert(0, sentItem);
-                if (_messages.Count > 30) _messages.RemoveRange(30, _messages.Count - 30);
+                if (_messages.Count > 50) _messages.RemoveRange(50, _messages.Count - 50);
             }
         }
         Changed?.Invoke();
@@ -251,7 +252,7 @@ public sealed class BluetoothMessagesStore
             "END:VCARD\r\n" +
             "BEGIN:BBODY\r\n" +
             "CHARSET:UTF-8\r\n" +
-            $"LENGTH:{utf8Len + 22}\r\n" +
+            $"LENGTH:{utf8Len + 20}\r\n" +
             "BEGIN:MSG\r\n" +
             body + "\r\n" +
             "END:MSG\r\n" +
@@ -354,6 +355,7 @@ public sealed class BluetoothMessagesStore
         if (sock is null) return null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        using var cancelClose = timeout.Token.Register(() => { try { sock.Dispose(); } catch { } });
         using var inStream = sock.InputStream.AsStreamForRead();
         using var outStream = sock.OutputStream.AsStreamForWrite();
 
@@ -368,8 +370,12 @@ public sealed class BluetoothMessagesStore
         }
         uint? cid = ExtractConnectionId(connResp);
 
-        await SetPathAsync(outStream, inStream, cid, "telecom", timeout.Token).ConfigureAwait(false);
-        await SetPathAsync(outStream, inStream, cid, "msg", timeout.Token).ConfigureAwait(false);
+        if (!await SetPathAsync(outStream, inStream, cid, "telecom", timeout.Token).ConfigureAwait(false) ||
+            !await SetPathAsync(outStream, inStream, cid, "msg", timeout.Token).ConfigureAwait(false))
+        {
+            AppLogger.Write("map", "MAP SETPATH telecom/msg failed");
+            return null;
+        }
 
         var body = new MemoryStream();
         var get = BuildObexGetListing(cid, "inbox");
@@ -400,6 +406,7 @@ public sealed class BluetoothMessagesStore
             if (sock is null) return (false, "Message permission needed on phone — tap Repair");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            using var cancelClose = timeout.Token.Register(() => { try { sock.Dispose(); } catch { } });
             using var inStream = sock.InputStream.AsStreamForRead();
             using var outStream = sock.OutputStream.AsStreamForWrite();
 
@@ -410,8 +417,9 @@ public sealed class BluetoothMessagesStore
             if (connResp is null || connResp[0] != 0xA0) return (false, "Phone declined Bluetooth message connection");
             uint? cid = ExtractConnectionId(connResp);
 
-            await SetPathAsync(outStream, inStream, cid, "telecom", timeout.Token).ConfigureAwait(false);
-            await SetPathAsync(outStream, inStream, cid, "msg", timeout.Token).ConfigureAwait(false);
+            if (!await SetPathAsync(outStream, inStream, cid, "telecom", timeout.Token).ConfigureAwait(false) ||
+                !await SetPathAsync(outStream, inStream, cid, "msg", timeout.Token).ConfigureAwait(false))
+                return (false, "Phone declined Bluetooth message folder access");
 
             var bmsg = Encoding.UTF8.GetBytes(BuildBmsgPayload(recipient, body));
             var put = BuildObexPutMessage(cid, "outbox", bmsg);
@@ -441,7 +449,7 @@ public sealed class BluetoothMessagesStore
         return buf;
     }
 
-    static async Task SetPathAsync(Stream outS, Stream inS, uint? cid, string folder, CancellationToken ct)
+    static async Task<bool> SetPathAsync(Stream outS, Stream inS, uint? cid, string folder, CancellationToken ct)
     {
         using var ms = new MemoryStream();
         ms.Write([0x85, 0x00, 0x00, 0x02, 0x00]); // SETPATH flags=0x02 (dont create)
@@ -458,7 +466,8 @@ public sealed class BluetoothMessagesStore
         BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(1, 2), (ushort)buf.Length);
         await outS.WriteAsync(buf, ct).ConfigureAwait(false);
         await outS.FlushAsync(ct).ConfigureAwait(false);
-        await ReadObexPacketAsync(inS, ct).ConfigureAwait(false);
+        var resp = await ReadObexPacketAsync(inS, ct).ConfigureAwait(false);
+        return resp is { Length: > 0 } && resp[0] == 0xA0;
     }
 
     static byte[] BuildObexGetListing(uint? cid, string folder)

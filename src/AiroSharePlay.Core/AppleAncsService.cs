@@ -169,8 +169,8 @@ public sealed class AncsDataSourceAssembler
     {
         lock (_buf)
         {
-            if (_expected.Count > 64)
-                _expected.Clear();
+            while (_expected.Count > 128)
+                _expected.Remove(_expected.Keys.First());
             _expected[uid] = attrIds;
         }
     }
@@ -216,7 +216,7 @@ public sealed class AncsDataSourceAssembler
                 i += 3 + len;
             }
 
-            _buf.Clear();
+            _buf.RemoveRange(0, Math.Min(i, _buf.Count));
             _expected.Remove(uid);
 
             return new AncsNotificationDetails(
@@ -241,10 +241,10 @@ public sealed class AncsCallTracker
     sealed class CallSlot
     {
         public uint Uid;
+        public uint? RingUid;
         public string Caller = "Incoming Call";
         public string DeviceName = "iPhone";
         public DateTimeOffset RingingAt;
-        public DateTimeOffset? RingEndedAt;
         public DateTimeOffset? StartedAt;
         public PluginCallState State;
         public bool IsSilent;
@@ -282,8 +282,10 @@ public sealed class AncsCallTracker
                 }
                 if (header.EventId == AncsProtocol.EventRemoved && _ringing?.Uid == header.Uid)
                 {
-                    _ringing.RingEndedAt = now;
-                    return null;
+                    _ringing = null;
+                    return _active is null
+                        ? new PluginCallRecord("apple-ancs", header.Uid.ToString(), "", "", deviceName, PluginCallState.Idle, false, now)
+                        : null;
                 }
             }
             else if (header.CategoryId == AncsProtocol.CatActiveCall)
@@ -292,7 +294,9 @@ public sealed class AncsCallTracker
                 {
                     if (_ringing is not null)
                     {
+                        var priorUid = _ringing.Uid;
                         _active = _ringing;
+                        _active.RingUid = priorUid;
                         _active.Uid = header.Uid;
                         _ringing = null;
                     }
@@ -331,7 +335,7 @@ public sealed class AncsCallTracker
     {
         lock (_gate)
         {
-            var slot = _active?.Uid == details.Uid ? _active
+            var slot = _active?.Uid == details.Uid || _active?.RingUid == details.Uid ? _active
                      : _ringing?.Uid == details.Uid ? _ringing
                      : null;
             if (slot is null) return null;
@@ -377,8 +381,10 @@ public sealed class AppleAncsService : IDisposable
     GattCharacteristic? _controlPoint;
     GattCharacteristic? _notificationSource;
     GattCharacteristic? _dataSource;
+    GattDeviceService? _batteryService;
     GattCharacteristic? _batteryLevel;
     GattCharacteristic? _batteryPowerState;
+    GattCharacteristic? _batteryLevelStatus;
 
     public bool IsConnected { get; private set; }
     public string ConnectedDeviceName { get; private set; } = "";
@@ -400,6 +406,29 @@ public sealed class AppleAncsService : IDisposable
 
     bool _paused;
     readonly Dictionary<uint, AncsNotificationHeader> _liveHeaders = new();
+    readonly Dictionary<ulong, DateTime> _unavailableUntilUtc = new();
+
+    public static bool ShouldProbePairedBleDevice(bool bleConnected, bool classicConnected) =>
+        bleConnected || classicConnected;
+
+    public void ClearProbeCooldown(ulong btAddress = 0)
+    {
+        lock (_gate)
+        {
+            if (btAddress == 0) _unavailableUntilUtc.Clear();
+            else _unavailableUntilUtc.Remove(btAddress);
+        }
+    }
+
+    static string CleanNameForMatch(string? name) =>
+        BluetoothAccessProfile.NormalizeKey(
+            System.Text.RegularExpressions.Regex.Replace(
+                name ?? "",
+                @"\s*Hands-Free\s*(AG)?\s*(Audio)?",
+                "",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+
+    int _runGeneration;
 
     public void Start()
     {
@@ -407,19 +436,23 @@ public sealed class AppleAncsService : IDisposable
         {
             if (_paused || _cts is not null) return;
             _cts = new CancellationTokenSource();
-            _ = Task.Run(() => RunLoopAsync(_cts.Token));
+            int gen = ++_runGeneration;
+            var token = _cts.Token;
+            _ = Task.Run(() => RunLoopAsync(token, gen));
         }
     }
 
     public void Pause()
     {
+        CancellationTokenSource? old;
         lock (_gate)
         {
             _paused = true;
-            try { _cts?.Cancel(); } catch { }
-            _cts?.Dispose();
+            old = _cts;
             _cts = null;
+            _runGeneration++;
         }
+        try { old?.Cancel(); } catch { }
     }
 
     public void Resume()
@@ -429,20 +462,29 @@ public sealed class AppleAncsService : IDisposable
             _paused = false;
             if (_cts is not null) return;
             _cts = new CancellationTokenSource();
-            _ = Task.Run(() => RunLoopAsync(_cts.Token));
+            int gen = ++_runGeneration;
+            var token = _cts.Token;
+            _ = Task.Run(() => RunLoopAsync(token, gen));
         }
     }
 
     public void Restart()
     {
+        CancellationTokenSource? old;
+        CancellationTokenSource next;
+        int gen;
+        CancellationToken token;
         lock (_gate)
         {
             _paused = false;
-            try { _cts?.Cancel(); } catch { }
-            _cts?.Dispose();
-            _cts = new CancellationTokenSource();
-            _ = Task.Run(() => RunLoopAsync(_cts.Token));
+            old = _cts;
+            next = new CancellationTokenSource();
+            _cts = next;
+            gen = ++_runGeneration;
+            token = next.Token;
         }
+        try { old?.Cancel(); } catch { }
+        _ = Task.Run(() => RunLoopAsync(token, gen));
     }
 
     public async Task<bool> PerformCallActionAsync(uint uid, bool positive)
@@ -475,14 +517,14 @@ public sealed class AppleAncsService : IDisposable
         return await PerformCallActionAsync(uid.Value, positive).ConfigureAwait(false);
     }
 
-    async Task RunLoopAsync(CancellationToken ct)
+    async Task RunLoopAsync(CancellationToken ct, int gen)
     {
         int backoffMs = 2500;
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                bool connected = await TryConnectOnceAsync(ct).ConfigureAwait(false);
+                bool connected = await TryConnectOnceAsync(ct, gen).ConfigureAwait(false);
                 backoffMs = connected ? 3000 : Math.Min(30000, backoffMs + 5000);
             }
             catch (OperationCanceledException) { break; }
@@ -491,15 +533,47 @@ public sealed class AppleAncsService : IDisposable
                 Log?.Invoke($"ANCS loop error: {ex.Message}");
                 backoffMs = Math.Min(30000, backoffMs + 5000);
             }
-            await Task.Delay(backoffMs, ct).ConfigureAwait(false);
+            try { await Task.Delay(backoffMs, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
         }
     }
 
-    async Task<bool> TryConnectOnceAsync(CancellationToken ct)
+    async Task<bool> TryConnectOnceAsync(CancellationToken ct, int gen)
     {
         var selector = BluetoothLEDevice.GetDeviceSelectorFromPairingState(true);
         var paired = await DeviceInformation.FindAllAsync(selector);
         if (paired is null || paired.Count == 0) return false;
+
+        // Collect currently connected Classic Bluetooth devices once so we never poke disconnected BLE phones
+        // with MaintainConnection=true or Uncached GATT probes when mobile Bluetooth is turned off.
+        var classicAddrs = new HashSet<ulong>();
+        var classicNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var clSelector = BluetoothDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected);
+            var clConnected = await DeviceInformation.FindAllAsync(clSelector);
+            if (clConnected is not null)
+            {
+                foreach (var c in clConnected)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        using var clDev = await BluetoothDevice.FromIdAsync(c.Id).AsTask(ct).ConfigureAwait(false);
+                        if (clDev is not null && clDev.ConnectionStatus == BluetoothConnectionStatus.Connected)
+                        {
+                            if (clDev.BluetoothAddress != 0) classicAddrs.Add(clDev.BluetoothAddress);
+                            var cn = CleanNameForMatch(clDev.Name ?? c.Name);
+                            if (!string.IsNullOrWhiteSpace(cn)) classicNames.Add(cn);
+                        }
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch { }
+                }
+            }
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { }
 
         foreach (var info in paired)
         {
@@ -508,6 +582,7 @@ public sealed class AppleAncsService : IDisposable
 
             BluetoothLEDevice? dev = null;
             GattSession? session = null;
+            GattDeviceService? ancsSvc = null;
             try
             {
                 dev = await BluetoothLEDevice.FromIdAsync(info.Id);
@@ -521,17 +596,33 @@ public sealed class AppleAncsService : IDisposable
                     continue;
                 }
 
-                try { await dev.RequestAccessAsync().AsTask(ct).ConfigureAwait(false); } catch { }
-                try
+                bool bleConnected = dev.ConnectionStatus == BluetoothConnectionStatus.Connected;
+                bool classicConnected =
+                    (dev.BluetoothAddress != 0 && classicAddrs.Contains(dev.BluetoothAddress)) ||
+                    classicNames.Contains(CleanNameForMatch(candidateName));
+                if (!ShouldProbePairedBleDevice(bleConnected, classicConnected))
                 {
-                    session = await GattSession.FromDeviceIdAsync(dev.BluetoothDeviceId).AsTask(ct).ConfigureAwait(false);
-                    if (session is not null)
-                        session.MaintainConnection = true;
+                    dev.Dispose();
+                    continue;
                 }
-                catch { }
+
+                bool inCooldown;
+                lock (_gate)
+                {
+                    inCooldown = dev.BluetoothAddress != 0 &&
+                                 _unavailableUntilUtc.TryGetValue(dev.BluetoothAddress, out var until) &&
+                                 DateTime.UtcNow < until;
+                }
+                if (inCooldown && !classicConnected)
+                {
+                    dev.Dispose();
+                    continue;
+                }
+
+                try { await dev.RequestAccessAsync().AsTask(ct).ConfigureAwait(false); } catch { }
 
                 var ancsResult = await dev.GetGattServicesForUuidAsync(AncsProtocol.AncsServiceUuid, BluetoothCacheMode.Uncached);
-                if (ancsResult.Status != GattCommunicationStatus.Success || ancsResult.Services.Count == 0)
+                if ((ancsResult.Status != GattCommunicationStatus.Success || ancsResult.Services.Count == 0) && classicConnected)
                 {
                     _ = await dev.GetGattServicesAsync(BluetoothCacheMode.Uncached);
                     ancsResult = await dev.GetGattServicesForUuidAsync(AncsProtocol.AncsServiceUuid, BluetoothCacheMode.Cached);
@@ -540,12 +631,21 @@ public sealed class AppleAncsService : IDisposable
                 if (ancsResult.Status != GattCommunicationStatus.Success || ancsResult.Services.Count == 0)
                 {
                     Log?.Invoke($"ANCS unavailable on {info.Name}: status={ancsResult.Status}, services={ancsResult.Services.Count}");
-                    session?.Dispose();
+                    if (!classicConnected && dev.BluetoothAddress != 0)
+                        lock (_gate) _unavailableUntilUtc[dev.BluetoothAddress] = DateTime.UtcNow.AddSeconds(45);
                     dev.Dispose();
                     continue;
                 }
 
-                var ancsSvc = ancsResult.Services[0];
+                try
+                {
+                    session = await GattSession.FromDeviceIdAsync(dev.BluetoothDeviceId).AsTask(ct).ConfigureAwait(false);
+                    if (session is not null)
+                        session.MaintainConnection = true;
+                }
+                catch { }
+
+                ancsSvc = ancsResult.Services[0];
                 var nsChars = await ancsSvc.GetCharacteristicsForUuidAsync(AncsProtocol.NotificationSourceUuid, BluetoothCacheMode.Uncached);
                 var dsChars = await ancsSvc.GetCharacteristicsForUuidAsync(AncsProtocol.DataSourceUuid, BluetoothCacheMode.Uncached);
                 var cpChars = await ancsSvc.GetCharacteristicsForUuidAsync(AncsProtocol.ControlPointUuid, BluetoothCacheMode.Uncached);
@@ -566,6 +666,7 @@ public sealed class AppleAncsService : IDisposable
                 {
                     Log?.Invoke($"ANCS chars missing on {info.Name}: ns={nsChars.Status}({nsChars.Characteristics.Count}), ds={dsChars.Status}({dsChars.Characteristics.Count}), cp={cpChars.Status}({cpChars.Characteristics.Count})");
                     ancsSvc.Dispose();
+                    session?.Dispose();
                     dev.Dispose();
                     continue;
                 }
@@ -603,6 +704,17 @@ public sealed class AppleAncsService : IDisposable
                     continue;
                 }
 
+                if (gen != _runGeneration || ct.IsCancellationRequested)
+                {
+                    ns.ValueChanged -= OnNotificationSourceValueChanged;
+                    ds.ValueChanged -= OnDataSourceValueChanged;
+                    dev.ConnectionStatusChanged -= OnStatusChanged;
+                    ancsSvc.Dispose();
+                    session?.Dispose();
+                    dev.Dispose();
+                    return false;
+                }
+
                 _device = dev;
                 _gattSession = session;
                 _controlPoint = cp;
@@ -621,19 +733,21 @@ public sealed class AppleAncsService : IDisposable
                 using var reg = ct.Register(() => disconnected.TrySetResult(true));
                 while (!disconnected.Task.IsCompleted && !ct.IsCancellationRequested)
                 {
-                    var winner = await Task.WhenAny(disconnected.Task, Task.Delay(TimeSpan.FromSeconds(3), ct)).ConfigureAwait(false);
+                    var winner = await Task.WhenAny(disconnected.Task, Task.Delay(TimeSpan.FromMilliseconds(1000), ct)).ConfigureAwait(false);
                     if (winner == disconnected.Task || ct.IsCancellationRequested) break;
                     await PollBatteryTickAsync().ConfigureAwait(false);
                     if (BlePollTickHookAsync is { } pollHook)
                         try { await pollHook().ConfigureAwait(false); } catch { }
                 }
 
-                try { BleDisconnectedHook?.Invoke(); } catch { }
-                CleanupActiveDevice(dev, ns, ds, ancsSvc, OnStatusChanged);
+                try { if (ReferenceEquals(_device, dev)) BleDisconnectedHook?.Invoke(); } catch { }
+                CleanupActiveDevice(dev, ns, ds, ancsSvc, session, OnStatusChanged);
                 return true;
             }
             catch
             {
+                try { ancsSvc?.Dispose(); } catch { }
+                try { session?.Dispose(); } catch { }
                 try { dev?.Dispose(); } catch { }
             }
         }
@@ -642,27 +756,43 @@ public sealed class AppleAncsService : IDisposable
 
     async Task TrySubscribeBatteryAsync(BluetoothLEDevice dev)
     {
+        GattDeviceService? batSvc = null;
         try
         {
             var batSvcRes = await dev.GetGattServicesForUuidAsync(AncsProtocol.BatteryServiceUuid, BluetoothCacheMode.Uncached);
             if (batSvcRes.Status != GattCommunicationStatus.Success || batSvcRes.Services.Count == 0) return;
-            var batChars = await batSvcRes.Services[0].GetCharacteristicsForUuidAsync(AncsProtocol.BatteryLevelUuid, BluetoothCacheMode.Uncached);
-            if (batChars.Status != GattCommunicationStatus.Success || batChars.Characteristics.Count == 0) return;
+            batSvc = batSvcRes.Services[0];
+            var batChars = await batSvc.GetCharacteristicsForUuidAsync(AncsProtocol.BatteryLevelUuid, BluetoothCacheMode.Uncached);
+            if (batChars.Status != GattCommunicationStatus.Success || batChars.Characteristics.Count == 0)
+            {
+                try { batSvc.Dispose(); } catch { }
+                return;
+            }
+            // Keep Battery Service alive until CleanupActiveDevice so child characteristics continue delivering notifications & uncached reads.
+            _batteryService = batSvc;
             var bat = batChars.Characteristics[0];
             _batteryLevel = bat;
 
             var read = await bat.ReadValueAsync(BluetoothCacheMode.Uncached);
-            if (read.Status == GattCommunicationStatus.Success && read.Value.Length > 0)
+            if (read.Status == GattCommunicationStatus.Success && read.Value is { Length: > 0 })
             {
-                BatteryPercent = read.Value.ToArray()[0];
-                Log?.Invoke($"iPhone battery: {BatteryPercent}%");
+                int pct = read.Value.ToArray()[0];
+                if (pct is >= 0 and <= 100)
+                {
+                    BatteryPercent = pct;
+                    Log?.Invoke($"iPhone battery: {BatteryPercent}%");
+                }
             }
 
             bat.ValueChanged += OnBatteryValueChanged;
-            await bat.WriteClientCharacteristicConfigurationDescriptorAsync(
-                GattClientCharacteristicConfigurationDescriptorValue.Notify);
+            try
+            {
+                await bat.WriteClientCharacteristicConfigurationDescriptorAsync(
+                    GattClientCharacteristicConfigurationDescriptorValue.Notify);
+            }
+            catch { }
 
-            var psChars = await batSvcRes.Services[0].GetCharacteristicsForUuidAsync(AncsProtocol.BatteryPowerStateUuid, BluetoothCacheMode.Uncached);
+            var psChars = await batSvc.GetCharacteristicsForUuidAsync(AncsProtocol.BatteryPowerStateUuid, BluetoothCacheMode.Uncached);
             if (psChars.Status == GattCommunicationStatus.Success && psChars.Characteristics.Count > 0)
             {
                 var ps = psChars.Characteristics[0];
@@ -671,39 +801,46 @@ public sealed class AppleAncsService : IDisposable
                 if (psRead.Status == GattCommunicationStatus.Success && psRead.Value is { Length: > 0 })
                     ParseBatteryPowerState(psRead.Value.ToArray()[0]);
                 ps.ValueChanged += OnBatteryPowerStateChanged;
-                await ps.WriteClientCharacteristicConfigurationDescriptorAsync(
-                    GattClientCharacteristicConfigurationDescriptorValue.Notify);
+                try
+                {
+                    await ps.WriteClientCharacteristicConfigurationDescriptorAsync(
+                        GattClientCharacteristicConfigurationDescriptorValue.Notify);
+                }
+                catch { }
             }
 
             // Also check BLE Battery Service 1.1 BatteryLevelStatus (0x2A1B) if exposed
-            var blsChars = await batSvcRes.Services[0].GetCharacteristicsForUuidAsync(AncsProtocol.BatteryLevelStatusUuid, BluetoothCacheMode.Uncached);
+            var blsChars = await batSvc.GetCharacteristicsForUuidAsync(AncsProtocol.BatteryLevelStatusUuid, BluetoothCacheMode.Uncached);
             if (blsChars.Status == GattCommunicationStatus.Success && blsChars.Characteristics.Count > 0)
             {
                 var bls = blsChars.Characteristics[0];
+                _batteryLevelStatus = bls;
                 var blsRead = await bls.ReadValueAsync(BluetoothCacheMode.Uncached);
                 if (blsRead.Status == GattCommunicationStatus.Success && blsRead.Value is { Length: >= 3 })
                     ParseBatteryLevelStatus(blsRead.Value.ToArray());
-                bls.ValueChanged += (_, a) =>
+                bls.ValueChanged += OnBatteryLevelStatusChanged;
+                try
                 {
-                    var bytes = a.CharacteristicValue?.ToArray();
-                    if (bytes is { Length: >= 3 })
-                    {
-                        ParseBatteryLevelStatus(bytes);
-                        DeviceInfoChanged?.Invoke();
-                    }
-                };
-                await bls.WriteClientCharacteristicConfigurationDescriptorAsync(
-                    GattClientCharacteristicConfigurationDescriptorValue.Notify);
+                    await bls.WriteClientCharacteristicConfigurationDescriptorAsync(
+                        GattClientCharacteristicConfigurationDescriptorValue.Notify);
+                }
+                catch { }
             }
         }
-        catch { }
+        catch
+        {
+            if (_batteryService is null)
+            {
+                try { batSvc?.Dispose(); } catch { }
+            }
+        }
 
         try
         {
             var disRes = await dev.GetGattServicesForUuidAsync(AncsProtocol.DeviceInfoServiceUuid, BluetoothCacheMode.Uncached);
             if (disRes.Status == GattCommunicationStatus.Success && disRes.Services.Count > 0)
             {
-                var svc = disRes.Services[0];
+                using var svc = disRes.Services[0];
                 ModelNumber = await ReadGattTextAsync(svc, AncsProtocol.ModelNumberUuid);
                 ManufacturerName = await ReadGattTextAsync(svc, AncsProtocol.ManufacturerUuid);
             }
@@ -727,7 +864,7 @@ public sealed class AppleAncsService : IDisposable
     void OnBatteryValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
     {
         var bytes = args.CharacteristicValue?.ToArray();
-        if (bytes is { Length: > 0 })
+        if (bytes is { Length: > 0 } && bytes[0] <= 100)
         {
             BatteryPercent = bytes[0];
             DeviceInfoChanged?.Invoke();
@@ -744,20 +881,52 @@ public sealed class AppleAncsService : IDisposable
         }
     }
 
+    void OnBatteryLevelStatusChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
+    {
+        var bytes = args.CharacteristicValue?.ToArray();
+        if (bytes is { Length: >= 3 })
+        {
+            ParseBatteryLevelStatus(bytes);
+            DeviceInfoChanged?.Invoke();
+        }
+    }
+
     void ParseBatteryPowerState(byte raw)
     {
+        var parsed = ParseBatteryPowerStateCharging(raw);
+        if (parsed.HasValue) HardwareIsCharging = parsed;
+    }
+
+    public static bool? ParseBatteryPowerStateCharging(byte raw)
+    {
         int chargingBits = (raw >> 4) & 0x03;
-        if (chargingBits == 0x03) HardwareIsCharging = true;
-        else if (chargingBits == 0x02) HardwareIsCharging = false;
+        return chargingBits switch
+        {
+            0x03 => true,
+            0x02 or 0x01 => false,
+            _ => null,
+        };
     }
 
     void ParseBatteryLevelStatus(byte[] raw)
     {
-        // GATT Battery Level Status (0x2A1B): bytes 1..2 Power State (bit 5..6: 01=Charging, 10=Discharging, 11=NotChargeable; bit 1..2 external power)
+        var parsed = ParseBatteryLevelStatusCharging(raw);
+        if (parsed.HasValue) HardwareIsCharging = parsed;
+    }
+
+    public static bool? ParseBatteryLevelStatusCharging(byte[] raw)
+    {
+        if (raw is null || raw.Length < 3) return null;
+        // GATT Battery Level Status (0x2A1B): bytes 1..2 Power State:
+        // bit 1..2 Wired External Power (1=Yes, 0=No), bit 3..4 Wireless External Power (1=Yes, 0=No),
+        // bit 5..6 Battery Charge State (1=Charging, 2=Discharging/Active, 3=Discharging/Inactive Not Charging).
         ushort ps = (ushort)(raw[1] | (raw[2] << 8));
+        int wired = (ps >> 1) & 0x03;
+        int wireless = (ps >> 3) & 0x03;
         int chargeState = (ps >> 5) & 0x03;
-        if (chargeState == 1) HardwareIsCharging = true;
-        else if (chargeState is 2 or 3) HardwareIsCharging = false;
+        if (chargeState == 1 || wired == 1 || wireless == 1) return true;
+        if (chargeState is 2 or 3 || (wired == 0 && wireless == 0)) return false;
+        return null;
     }
 
     async Task PollBatteryTickAsync()
@@ -771,9 +940,10 @@ public sealed class AppleAncsService : IDisposable
                 if (read.Status == GattCommunicationStatus.Success && read.Value is { Length: > 0 })
                 {
                     int pct = read.Value.ToArray()[0];
-                    if (pct != BatteryPercent)
+                    if (pct is >= 0 and <= 100 && pct != BatteryPercent)
                     {
                         BatteryPercent = pct;
+                        Log?.Invoke($"iPhone battery: {pct}%");
                         changed = true;
                     }
                 }
@@ -784,6 +954,14 @@ public sealed class AppleAncsService : IDisposable
                 var psRead = await ps.ReadValueAsync(BluetoothCacheMode.Uncached);
                 if (psRead.Status == GattCommunicationStatus.Success && psRead.Value is { Length: > 0 })
                     ParseBatteryPowerState(psRead.Value.ToArray()[0]);
+                if (prevC != HardwareIsCharging) changed = true;
+            }
+            if (_batteryLevelStatus is { } bls)
+            {
+                var prevC = HardwareIsCharging;
+                var blsRead = await bls.ReadValueAsync(BluetoothCacheMode.Uncached);
+                if (blsRead.Status == GattCommunicationStatus.Success && blsRead.Value is { Length: >= 3 })
+                    ParseBatteryLevelStatus(blsRead.Value.ToArray());
                 if (prevC != HardwareIsCharging) changed = true;
             }
             if (changed) DeviceInfoChanged?.Invoke();
@@ -917,37 +1095,48 @@ public sealed class AppleAncsService : IDisposable
         GattCharacteristic ns,
         GattCharacteristic ds,
         GattDeviceService ancsSvc,
+        GattSession? session,
         Windows.Foundation.TypedEventHandler<BluetoothLEDevice, object> statusHandler)
     {
+        try { ns.ValueChanged -= OnNotificationSourceValueChanged; } catch { }
+        try { ds.ValueChanged -= OnDataSourceValueChanged; } catch { }
+        try { dev.ConnectionStatusChanged -= statusHandler; } catch { }
+        try { ancsSvc.Dispose(); } catch { }
+        try { session?.Dispose(); } catch { }
+        try { dev.Dispose(); } catch { }
+
+        if (!ReferenceEquals(_device, dev))
+            return;
+
         IsConnected = false;
         ConnectedBluetoothAddress = 0;
         BatteryPercent = null;
         HardwareIsCharging = null;
-        try { ns.ValueChanged -= OnNotificationSourceValueChanged; } catch { }
-        try { ds.ValueChanged -= OnDataSourceValueChanged; } catch { }
         try { if (_batteryLevel is not null) _batteryLevel.ValueChanged -= OnBatteryValueChanged; } catch { }
         try { if (_batteryPowerState is not null) _batteryPowerState.ValueChanged -= OnBatteryPowerStateChanged; } catch { }
-        try { dev.ConnectionStatusChanged -= statusHandler; } catch { }
-        try { ancsSvc.Dispose(); } catch { }
-        try { _gattSession?.Dispose(); } catch { }
-        try { dev.Dispose(); } catch { }
+        try { if (_batteryLevelStatus is not null) _batteryLevelStatus.ValueChanged -= OnBatteryLevelStatusChanged; } catch { }
+        try { _batteryService?.Dispose(); } catch { }
         _device = null;
         _gattSession = null;
         _controlPoint = null;
         _notificationSource = null;
         _dataSource = null;
+        _batteryService = null;
         _batteryLevel = null;
         _batteryPowerState = null;
+        _batteryLevelStatus = null;
         DeviceInfoChanged?.Invoke();
     }
 
     public void Dispose()
     {
+        CancellationTokenSource? old;
         lock (_gate)
         {
-            try { _cts?.Cancel(); } catch { }
-            _cts?.Dispose();
+            old = _cts;
             _cts = null;
+            _runGeneration++;
         }
+        try { old?.Cancel(); } catch { }
     }
 }

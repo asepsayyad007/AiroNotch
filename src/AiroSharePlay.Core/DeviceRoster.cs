@@ -262,7 +262,7 @@ public static class AirDropTransferHelper
         var pinPart = !string.IsNullOrWhiteSpace(pin) ? $" · PIN {pin}" : "";
         var action = autoAccept
             ? "Auto-accepting into your save folder."
-            : "Click to open AiroSharePlay and Accept or Decline.";
+            : "Click to open AiroNotch and Accept or Decline.";
         return ($"Incoming {(qs ? "Quick Share" : "AirDrop")} from {who}", $"{item}{sizePart}{pinPart} — {action}");
     }
 
